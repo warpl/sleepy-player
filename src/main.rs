@@ -10,11 +10,14 @@
 mod anim;
 mod app;
 mod audio;
+mod fx;
+mod layout;
 mod library_ui;
 mod settings;
 mod theme;
 mod theme_ui;
 mod thumbs;
+mod toast;
 mod widgets;
 mod ytdlp;
 

@@ -62,6 +62,8 @@ impl ThemeEditor {
                         settings.animations = animations;
                         anim::set_motion(animations);
                     }
+                    ui.checkbox(&mut settings.ambient_glow, "Ambient glow")
+                        .on_hover_text("Tint the background with the color of the playing song's cover");
                     if let Some(message) = &self.message {
                         ui.label(RichText::new(message).small().color(theme::text_dim()));
                     }

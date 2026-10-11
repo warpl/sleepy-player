@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
-use eframe::egui::{self, Align, Frame, Key, Layout, Margin, RichText, Stroke, UiBuilder, vec2};
+use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Key, Layout, Margin, RichText, Stroke, UiBuilder, vec2};
 use rand::seq::SliceRandom;
 use ytmusic_core::cache::{Cache, CacheHandle};
 use ytmusic_core::config::GoogleConfig;
@@ -19,16 +19,22 @@ use ytmusic_core::models;
 
 use crate::anim;
 use crate::audio::Audio;
+use crate::fx;
+use crate::layout::PanelId;
 use crate::library_ui::LibraryPanel;
 use crate::theme;
 use crate::settings::{Settings, SettingsStore};
 use crate::theme::{ThemeController, ThemeLibrary};
 use crate::theme_ui::ThemeEditor;
 use crate::thumbs::Thumbnails;
+use crate::toast::{ToastKind, Toasts};
 use crate::widgets::{
-    self, Icon, ROW_HEIGHT, TrackRowData, format_duration, format_total, icon_button, round_play_button, track_row,
+    self, DragSource, Icon, TrackDrag, ROW_HEIGHT, TrackRowData, format_duration, format_total, heart_button, icon_button, round_play_button, track_row,
 };
 use crate::ytdlp::{self, Track};
+
+mod dock;
+mod queue_ops;
 
 const SEARCH_LIMIT: usize = 30;
 /// Within this many seconds of the start, "previous" goes to the last track
@@ -36,9 +42,8 @@ const SEARCH_LIMIT: usize = 30;
 const RESTART_THRESHOLD: Duration = Duration::from_secs(3);
 
 const TOP_BAR_HEIGHT: f32 = 60.0;
-const PLAYER_HEIGHT: f32 = 96.0;
-const LIBRARY_WIDTH: f32 = 252.0;
-const QUEUE_WIDTH: f32 = 312.0;
+/// Below this width the player stacks its parts vertically.
+const COMPACT_PLAYER_WIDTH: f32 = 640.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum SearchSource {
@@ -72,7 +77,7 @@ enum Download {
 enum ListAction {
     Play(usize),
     Enqueue(usize),
-    Like(usize),
+    Like(usize, egui::Pos2),
     OpenInMusic(usize),
     CopyLink(usize),
 }
@@ -110,6 +115,22 @@ pub struct App {
     settings_store: SettingsStore,
     themes: ThemeController,
     theme_editor: ThemeEditor,
+    toasts: Toasts,
+    dock: dock::DockState,
+    shortcuts_open: bool,
+    /// The volume to return to when un-muting.
+    muted_volume: Option<f32>,
+    ctx: egui::Context,
+    last_library_message: Option<String>,
+    /// Bumped whenever the song list is replaced, to replay the entrance animation.
+    list_epoch: u64,
+    list_epoch_seen: u64,
+    list_started: f64,
+    /// The cover color the background glow is blending from and toward.
+    ambient_from: Color32,
+    ambient_to: Color32,
+    ambient_started: f64,
+    track_changed_at: f64,
     /// Keeps the background runtime alive for the library's async work.
     _runtime: tokio::runtime::Runtime,
 }
@@ -130,6 +151,7 @@ impl App {
         let (cache, cache_note) = open_library_cache();
         let auth = GoogleConfig::load().map(|config| Auth::from_config(&config));
         let thumbs = Thumbnails::new(runtime.handle().clone(), ctx.clone());
+        let app_ctx = ctx.clone();
         let settings = Settings::load_from(&Settings::default_path());
         anim::set_motion(settings.animations);
         let themes = ThemeController::new(ThemeLibrary::load(ThemeLibrary::default_dir()), &settings.theme, &ctx);
@@ -166,6 +188,19 @@ impl App {
             settings_store,
             themes,
             theme_editor: ThemeEditor::default(),
+            toasts: Toasts::default(),
+            dock: dock::DockState::default(),
+            shortcuts_open: false,
+            muted_volume: None,
+            ctx: app_ctx,
+            last_library_message: None,
+            list_epoch: 0,
+            list_epoch_seen: 0,
+            list_started: f64::NEG_INFINITY,
+            ambient_from: Color32::from_gray(0x40),
+            ambient_to: Color32::from_gray(0x40),
+            ambient_started: f64::NEG_INFINITY,
+            track_changed_at: f64::NEG_INFINITY,
             _runtime: runtime,
         }
     }
@@ -222,6 +257,7 @@ impl App {
             return;
         };
         self.current = Some(index);
+        self.track_changed_at = ctx.input(|i| i.time);
         self.status.clear();
 
         // Start fetching the next track while this one plays, so the
@@ -319,9 +355,15 @@ impl App {
         }
     }
 
-    fn toggle_like(&mut self, track: &Track) {
-        let liked = self.library.is_liked(&track.id);
-        self.library.set_liked(into_model(track), !liked);
+    /// Likes or unlikes `track`. `origin` is where the heart is on screen: a
+    /// like that went through bursts into hearts from there.
+    fn toggle_like(&mut self, track: &Track, origin: egui::Pos2) {
+        let was_liked = self.library.is_liked(&track.id);
+        self.library.set_liked(into_model(track), !was_liked);
+        if !was_liked && self.library.is_liked(&track.id) {
+            fx::burst(&self.ctx, origin, theme::accent());
+            self.toasts.push(&self.ctx, ToastKind::Success, format!("Liked \"{}\"", track.title));
+        }
     }
 
     // ---- background messages -------------------------------------------
@@ -332,6 +374,7 @@ impl App {
         self.results = tracks.into_iter().map(into_playable).collect();
         self.results_title = title;
         self.results_from_library = true;
+        self.list_epoch += 1;
     }
 
     fn drain_library(&mut self) {
@@ -366,8 +409,12 @@ impl App {
                             self.results = tracks;
                             self.results_title = std::mem::take(&mut self.pending_title);
                             self.results_from_library = false;
+                            self.list_epoch += 1;
                         }
-                        Err(e) => self.status = format!("Search failed: {e}"),
+                        Err(e) => {
+                            self.status = format!("Search failed: {e}");
+                            self.toasts.push(&self.ctx, ToastKind::Error, format!("Search failed: {e}"));
+                        }
                     }
                 }
                 Msg::DownloadDone { id, result } => {
@@ -405,11 +452,154 @@ impl App {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
+        use egui::Modifiers as M;
+        let typing = ctx.egui_wants_keyboard_input();
+        let press = |m: M, key: Key| ctx.input_mut(|i| i.consume_key(m, key));
+
+        // These work even while typing in the search box.
+        if press(M::CTRL, Key::F) || (!typing && press(M::NONE, Key::Slash)) {
+            ctx.memory_mut(|m| m.request_focus(search_box_id()));
+        }
+        if press(M::NONE, Key::F1) || (!typing && press(M::SHIFT, Key::Slash)) {
+            self.shortcuts_open = !self.shortcuts_open;
+        }
+        if typing {
             return;
         }
-        if ctx.input(|i| i.key_pressed(Key::Space)) {
+
+        if press(M::NONE, Key::Space) {
             self.toggle_pause();
+        }
+        if press(M::CTRL, Key::ArrowRight) {
+            self.next(ctx);
+        }
+        if press(M::CTRL, Key::ArrowLeft) {
+            self.previous(ctx);
+        }
+        let skip = if press(M::NONE, Key::ArrowRight) {
+            5.0
+        } else if press(M::NONE, Key::ArrowLeft) {
+            -5.0
+        } else {
+            0.0
+        };
+        if skip != 0.0
+            && let Ok(audio) = &self.audio
+            && audio.is_loaded()
+        {
+            let length = audio.duration().map_or(f32::MAX, |d| d.as_secs_f32());
+            let target = (audio.position().as_secs_f32() + skip).clamp(0.0, length);
+            self.seek_at(target);
+        }
+        if press(M::NONE, Key::ArrowUp) {
+            self.set_volume(self.volume + 0.05);
+        }
+        if press(M::NONE, Key::ArrowDown) {
+            self.set_volume(self.volume - 0.05);
+        }
+        if press(M::NONE, Key::M) {
+            match self.muted_volume.take() {
+                Some(previous) => self.set_volume(previous),
+                None => {
+                    self.muted_volume = Some(self.volume);
+                    self.set_volume(0.0);
+                }
+            }
+        }
+        if press(M::NONE, Key::L)
+            && let Some(track) = self.current_track().cloned()
+        {
+            let screen = ctx.content_rect();
+            self.toggle_like(&track, egui::pos2(screen.center().x, screen.bottom() - 60.0));
+        }
+    }
+
+    fn set_volume(&mut self, volume: f32) {
+        self.volume = volume.clamp(0.0, 1.5);
+        if self.volume > 0.0 {
+            self.muted_volume = None;
+        }
+        if let Ok(audio) = &mut self.audio {
+            audio.set_volume(self.volume);
+        }
+    }
+
+    fn shortcuts_window(&mut self, ctx: &egui::Context) {
+        const KEYS: [(&str, &str); 10] = [
+            ("Space", "Play / pause"),
+            ("← →", "Seek 5 seconds"),
+            ("Ctrl + ← →", "Previous / next song"),
+            ("↑ ↓", "Volume"),
+            ("M", "Mute"),
+            ("L", "Like the current song"),
+            ("/  or  Ctrl + F", "Search"),
+            ("F1  or  ?", "This help"),
+            ("Drag a song", "Drop it on Up next to queue it"),
+            ("Drag a panel's handle", "Move, float or dock it"),
+        ];
+        let mut open = self.shortcuts_open;
+        egui::Window::new("Keyboard & mouse")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                egui::Grid::new("shortcuts").num_columns(2).spacing([28.0, 8.0]).show(ui, |ui| {
+                    for (keys, what) in KEYS {
+                        ui.label(RichText::new(keys).strong().color(theme::accent()));
+                        ui.label(what);
+                        ui.end_row();
+                    }
+                });
+            });
+        self.shortcuts_open = open;
+    }
+
+    /// Retargets the background glow when the playing song's cover color is known.
+    fn update_ambient(&mut self, ctx: &egui::Context) {
+        let color = self.current_track().and_then(|t| self.thumbs.color(&t.id));
+        if let Some(color) = color
+            && color != self.ambient_to
+        {
+            let now = ctx.input(|i| i.time);
+            self.ambient_from = self.ambient_glow(ctx).0;
+            self.ambient_to = color;
+            self.ambient_started = now;
+        }
+    }
+
+    /// The glow color (mid-blend) and how strongly to draw it, 0 to about 0.3.
+    fn ambient_glow(&self, ctx: &egui::Context) -> (Color32, f32) {
+        let now = ctx.input(|i| i.time);
+        let t = ((now - self.ambient_started) / 0.8) as f32;
+        if t < 1.0 && anim::motion_enabled() {
+            ctx.request_repaint();
+        }
+        let blend = if anim::motion_enabled() { anim::ease_in_out_cubic(t) } else { 1.0 };
+        let color = self.ambient_from.lerp_to_gamma(self.ambient_to, blend);
+        let on = self.settings.ambient_glow && self.current_track().is_some();
+        (color, 0.30 * anim::fade(ctx, "ambient-strength", on, 0.6))
+    }
+
+    /// Shows toasts and turns new library problems into toasts.
+    fn show_notifications(&mut self, ctx: &egui::Context) {
+        let message = self.library.message().map(str::to_owned);
+        if message != self.last_library_message {
+            if let Some(text) = &message {
+                self.toasts.push(ctx, ToastKind::Error, text.clone());
+            }
+            self.last_library_message = message;
+        }
+        self.toasts.show(ctx);
+    }
+
+    /// What goes inside each panel, wherever the layout puts it.
+    fn panel_content(&mut self, ui: &mut egui::Ui, id: PanelId) {
+        match id {
+            PanelId::Library => self.library_panel.ui(ui, &mut self.library),
+            PanelId::Songs => self.results_panel(ui),
+            PanelId::Queue => self.queue_panel(ui),
+            PanelId::Player => self.player_bar(ui),
         }
     }
 
@@ -434,15 +624,25 @@ impl App {
                 SearchSource::YouTube => "Search YouTube, or paste a video or playlist link",
                 SearchSource::Library => "Search your synced songs",
             };
-            let width = (ui.available_width() - 196.0).max(120.0);
+            let width = (ui.available_width() - 272.0).max(120.0);
             let input = ui.add_sized(
                 [width, 36.0],
                 egui::TextEdit::singleline(&mut self.query)
+                    .id(search_box_id())
                     .hint_text(hint)
                     .margin(Margin::symmetric(12, 9))
                     .font(egui::FontId::proportional(15.0)),
             );
             let submitted = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let focus = anim::fade(ui.ctx(), "search-focus", input.has_focus(), 0.18);
+            if focus > 0.01 {
+                ui.painter().rect_stroke(
+                    input.rect.expand(1.0),
+                    CornerRadius::same(theme::RADIUS),
+                    Stroke::new(1.5, theme::accent().gamma_multiply(focus)),
+                    egui::StrokeKind::Outside,
+                );
+            }
 
             let button = egui::Button::new(RichText::new("Search").strong().color(theme::on_accent()))
                 .fill(theme::accent())
@@ -455,6 +655,10 @@ impl App {
 
             if ui.add(egui::Button::new("Theme").min_size(vec2(72.0, 36.0))).clicked() {
                 self.theme_editor.toggle();
+            }
+            let layout_button = ui.add(egui::Button::new("Layout").min_size(vec2(72.0, 36.0)));
+            if layout_button.clicked() {
+                self.open_layout_menu(layout_button.rect);
             }
         });
     }
@@ -472,6 +676,16 @@ impl App {
         let mut play_all = false;
         let mut shuffle = false;
 
+        let header_alpha = entrance(ctx.input(|i| i.time), self.list_started, 0);
+        ui.scope(|ui| {
+            ui.set_opacity(header_alpha);
+            self.results_header(ui, total, &mut play_all, &mut shuffle);
+        });
+        ui.add_space(12.0);
+        self.results_list(ui, &ctx, play_all, shuffle);
+    }
+
+    fn results_header(&mut self, ui: &mut egui::Ui, total: Duration, play_all: &mut bool, shuffle: &mut bool) {
         ui.horizontal(|ui| {
             // Reserve room for the two buttons so a long title is cut, not overlapped.
             let title_width = (ui.available_width() - 232.0).max(80.0);
@@ -486,19 +700,29 @@ impl App {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(egui::Button::new(RichText::new("Shuffle").strong()).min_size(vec2(96.0, 36.0))).clicked() {
-                    shuffle = true;
+                    *shuffle = true;
                 }
                 let button = egui::Button::new(RichText::new("▶  Play all").strong().color(theme::on_accent()))
                     .fill(theme::accent())
                     .min_size(vec2(116.0, 36.0));
                 if ui.add(button).clicked() {
-                    play_all = true;
+                    *play_all = true;
                 }
             });
         });
-        ui.add_space(12.0);
+    }
 
+    fn results_list(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, play_all: bool, shuffle: bool) {
         let playing_id = self.current_track().map(|t| t.id.clone());
+        let audio_moving = matches!(&self.audio, Ok(a) if a.is_loaded() && !a.is_paused());
+        let now = ctx.input(|i| i.time);
+        if self.list_epoch != self.list_epoch_seen {
+            self.list_epoch_seen = self.list_epoch;
+            self.list_started = now;
+        }
+        if now - self.list_started < ENTRANCE_TOTAL {
+            ctx.request_repaint();
+        }
         let mut action = None;
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(
@@ -513,16 +737,19 @@ impl App {
                         ui,
                         &TrackRowData {
                             index,
+                            key: &track.id,
                             title: &track.title,
                             artist: &track.channel,
                             duration: track.duration,
                             cover: cover.as_ref(),
                             playing: playing_id.as_deref() == Some(track.id.as_str()),
+                            animated: audio_moving,
                             liked: self.library.is_liked(&track.id),
+                            enter: entrance(now, self.list_started, index),
                         },
                     );
                     if row.toggle_like {
-                        action = Some(ListAction::Like(index));
+                        action = Some(ListAction::Like(index, row.heart_center));
                     } else if row.open_in_music {
                         action = Some(ListAction::OpenInMusic(index));
                     } else if row.copy_link {
@@ -537,11 +764,14 @@ impl App {
         );
 
         match action {
-            Some(ListAction::Play(i)) => self.play_list(&ctx, self.results.clone(), i),
-            Some(ListAction::Enqueue(i)) => self.queue.push(self.results[i].clone()),
-            Some(ListAction::Like(i)) => {
+            Some(ListAction::Play(i)) => self.play_list(ctx, self.results.clone(), i),
+            Some(ListAction::Enqueue(i)) => {
+                self.queue.push(self.results[i].clone());
+                self.toasts.push(&self.ctx, ToastKind::Info, "Added to queue");
+            }
+            Some(ListAction::Like(i, origin)) => {
                 let track = self.results[i].clone();
-                self.toggle_like(&track);
+                self.toggle_like(&track, origin);
             }
             Some(ListAction::OpenInMusic(i)) => {
                 let url = music_url(&self.results[i].id);
@@ -552,17 +782,17 @@ impl App {
             Some(ListAction::CopyLink(i)) => {
                 let url = music_url(&self.results[i].id);
                 ctx.copy_text(url);
-                self.status = "Link copied.".to_owned();
+                self.toasts.push(&self.ctx, ToastKind::Success, "Link copied");
             }
             None => {}
         }
         if play_all {
-            self.play_list(&ctx, self.results.clone(), 0);
+            self.play_list(ctx, self.results.clone(), 0);
         }
         if shuffle {
             let mut tracks = self.results.clone();
             tracks.shuffle(&mut rand::rng());
-            self.play_list(&ctx, tracks, 0);
+            self.play_list(ctx, tracks, 0);
         }
     }
 
@@ -601,6 +831,7 @@ impl App {
 
     fn queue_panel(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let panel = ui.max_rect();
         let mut clear = false;
         ui.horizontal(|ui| {
             ui.label(RichText::new("Up next").size(18.0).strong());
@@ -620,51 +851,140 @@ impl App {
             self.queue.clear();
             self.current = None;
         }
+
+        let dragging = egui::DragAndDrop::has_payload_of_type::<TrackDrag>(&ctx);
+        let pointer = ctx.pointer_hover_pos().filter(|p| dragging && panel.contains(*p));
+        let mut slot = None;
+
         if self.queue.is_empty() {
             ui.add_space(8.0);
-            ui.label(RichText::new("Your queue is empty. Play a song, or use + on any row to add it.").color(theme::text_dim()));
-            return;
-        }
-
-        let mut play = None;
-        let mut remove = None;
-        ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(
-            ui,
-            widgets::QUEUE_ROW_HEIGHT,
-            self.queue.len(),
-            |ui, range| {
-                for index in range {
-                    let track = &self.queue[index];
-                    let cover = self.thumbs.get(&track.id);
-                    let row = widgets::queue_row(
-                        ui,
-                        index,
-                        &track.title,
-                        &track.channel,
-                        cover.as_ref(),
-                        self.current == Some(index),
-                    );
-                    if row.remove {
-                        remove = Some(index);
-                    } else if row.play {
-                        play = Some(index);
+            ui.label(RichText::new("Your queue is empty. Play a song, use + on any row, or drag songs here.").color(theme::text_dim()));
+            slot = pointer.map(|_| 0);
+        } else {
+            let mut play = None;
+            let mut remove = None;
+            let mut line_y = None;
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(
+                ui,
+                widgets::QUEUE_ROW_HEIGHT,
+                self.queue.len(),
+                |ui, range| {
+                    for index in range {
+                        let track = &self.queue[index];
+                        let cover = self.thumbs.get(&track.id);
+                        let row = widgets::queue_row(
+                            ui,
+                            index,
+                            &track.id,
+                            &track.title,
+                            &track.channel,
+                            cover.as_ref(),
+                            self.current == Some(index),
+                        );
+                        if row.remove {
+                            remove = Some(index);
+                        } else if row.play {
+                            play = Some(index);
+                        }
+                        if let Some(p) = pointer {
+                            if p.y < row.rect.center().y && slot.is_none() {
+                                slot = Some(index);
+                                line_y = Some(row.rect.top());
+                            } else if index + 1 == self.queue.len() && slot.is_none() {
+                                slot = Some(index + 1);
+                                line_y = Some(row.rect.bottom());
+                            }
+                        }
                     }
-                }
-            },
-        );
+                },
+            );
+            if let Some(y) = line_y {
+                let fade = anim::fade(&ctx, "drop-line", true, 0.12);
+                let x = panel.x_range();
+                ui.painter().line_segment([egui::pos2(x.min, y), egui::pos2(x.max, y)], Stroke::new(2.5, theme::accent().gamma_multiply(fade)));
+            }
 
-        if let Some(index) = remove {
-            self.remove_from_queue(index);
-        } else if let Some(index) = play {
-            self.play_index(&ctx, index);
+            if let Some(index) = remove {
+                self.remove_from_queue(index);
+            } else if let Some(index) = play {
+                self.play_index(&ctx, index);
+            }
         }
+
+        if dragging {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+            let on = pointer.is_some();
+            let glow = anim::fade(&ctx, "drop-glow", on, 0.15);
+            if glow > 0.01 {
+                ui.painter().rect_stroke(
+                    panel.expand(4.0),
+                    CornerRadius::same(theme::RADIUS),
+                    Stroke::new(1.5, theme::accent().gamma_multiply(glow)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if let Some(slot) = slot
+                && ctx.input(|i| i.pointer.any_released())
+                && let Some(drag) = egui::DragAndDrop::take_payload::<TrackDrag>(&ctx)
+            {
+                self.drop_into_queue(*drag, slot);
+            }
+        }
+    }
+
+    fn drop_into_queue(&mut self, drag: TrackDrag, slot: usize) {
+        match drag.source {
+            DragSource::Results => {
+                if let Some(track) = self.results.get(drag.index).cloned() {
+                    queue_ops::insert(&mut self.queue, &mut self.current, slot, track);
+                    self.toasts.push(&self.ctx, ToastKind::Info, "Added to queue");
+                }
+            }
+            DragSource::Queue => {
+                if drag.index < self.queue.len() {
+                    queue_ops::move_item(&mut self.queue, &mut self.current, drag.index, slot);
+                }
+            }
+        }
+    }
+
+    /// The song being dragged, following the pointer.
+    fn drag_ghost(&self, ctx: &egui::Context) {
+        let Some(drag) = egui::DragAndDrop::payload::<TrackDrag>(ctx) else { return };
+        let Some(pointer) = ctx.pointer_interact_pos() else { return };
+        let track = match drag.source {
+            DragSource::Results => self.results.get(drag.index),
+            DragSource::Queue => self.queue.get(drag.index),
+        };
+        let Some(track) = track else { return };
+        egui::Area::new(egui::Id::new("drag-ghost"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(pointer + vec2(14.0, 10.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(theme::surface_hover())
+                    .stroke(Stroke::new(1.0, theme::accent()))
+                    .corner_radius(CornerRadius::same(theme::RADIUS))
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .shadow(egui::Shadow { offset: [0, 4], blur: 14, spread: 0, color: Color32::from_black_alpha(110) })
+                    .show(ui, |ui| {
+                        ui.set_max_width(260.0);
+                        ui.add(egui::Label::new(RichText::new(&track.title).strong()).truncate());
+                        ui.add(egui::Label::new(RichText::new(&track.channel).small().color(theme::text_dim())).truncate());
+                    });
+            });
     }
 
     // ---- drawing: player bar -------------------------------------------
 
     fn player_bar(&mut self, ui: &mut egui::Ui) {
         let area = ui.max_rect();
+        if area.width() < COMPACT_PLAYER_WIDTH || area.height() > 150.0 {
+            self.compact_player(ui, area);
+            return;
+        }
         let side = (area.width() * 0.28).clamp(220.0, 400.0);
         let left = egui::Rect::from_min_max(area.min, egui::pos2(area.min.x + side, area.max.y));
         let right = egui::Rect::from_min_max(egui::pos2(area.max.x - side, area.min.y), area.max);
@@ -678,6 +998,26 @@ impl App {
         ui.scope_builder(UiBuilder::new().max_rect(right), |ui| self.volume_controls(ui));
     }
 
+    /// The player stacked top to bottom, for narrow or tall placements.
+    fn compact_player(&mut self, ui: &mut egui::Ui, area: egui::Rect) {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let width = area.width();
+            let rows = [
+                (0, 64.0),
+                (1, 56.0),
+                (2, 24.0),
+            ];
+            for (which, height) in rows {
+                let (rect, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+                ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| match which {
+                    0 => self.now_playing(ui),
+                    1 => self.transport(ui),
+                    _ => self.volume_controls(ui),
+                });
+            }
+        });
+    }
+
     fn now_playing(&mut self, ui: &mut egui::Ui) {
         let current = self.current_track().cloned();
         let status = if !self.status.is_empty() {
@@ -687,7 +1027,7 @@ impl App {
         };
         let audio_error = self.audio.as_ref().err().cloned();
 
-        let mut like = false;
+        let mut like = None;
         ui.horizontal_centered(|ui| {
             let (art, _) = ui.allocate_exact_size(vec2(60.0, 60.0), egui::Sense::hover());
             let texture = current.as_ref().and_then(|t| self.thumbs.get(&t.id));
@@ -714,16 +1054,16 @@ impl App {
 
             if let Some(track) = &current {
                 let liked = self.library.is_liked(&track.id);
-                let color = if liked { theme::accent() } else { theme::text_dim() };
                 let tip = widgets::like_tooltip(liked);
-                if icon_button(ui, Icon::Heart { filled: liked }, 38.0, color).on_hover_text(tip).clicked() {
-                    like = true;
+                let heart = heart_button(ui, 38.0, liked).on_hover_text(tip);
+                if heart.clicked() {
+                    like = Some(heart.rect.center());
                 }
             }
         });
 
-        if like && let Some(track) = current {
-            self.toggle_like(&track);
+        if let (Some(origin), Some(track)) = (like, current) {
+            self.toggle_like(&track, origin);
         }
     }
 
@@ -802,8 +1142,14 @@ impl App {
             ui.spacing_mut().slider_width = 120.0;
             ui.spacing_mut().interact_size.y = 20.0;
             let vol = ui.add(egui::Slider::new(&mut self.volume, 0.0..=1.5).show_value(false));
-            if vol.changed() && let Ok(audio) = &mut self.audio {
-                audio.set_volume(self.volume);
+            if vol.changed() {
+                self.set_volume(self.volume);
+            }
+            if vol.hovered() {
+                let scroll = ui.input(|i| i.smooth_scroll_delta().y);
+                if scroll != 0.0 {
+                    self.set_volume(self.volume + scroll.signum() * 0.05);
+                }
             }
             ui.label(RichText::new("🔊").color(theme::text_dim()));
         });
@@ -813,49 +1159,27 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.themes.tick(ctx);
+        self.update_ambient(ctx);
         self.drain_messages(ctx);
         self.auto_advance(ctx);
         self.handle_keys(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let bar = || Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(16, 10));
-        let side = || Frame::new().fill(theme::panel()).inner_margin(Margin::same(14));
-
-        egui::Panel::top("top").exact_size(TOP_BAR_HEIGHT).frame(bar().stroke(Stroke::new(1.0, theme::stroke()))).show(ui, |ui| {
-            self.top_bar(ui);
-        });
-
-        egui::Panel::bottom("player")
-            .exact_size(PLAYER_HEIGHT)
-            .frame(bar().stroke(Stroke::new(1.0, theme::stroke())))
+        egui::Panel::top("top")
+            .exact_size(TOP_BAR_HEIGHT)
+            .frame(Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(16, 10)).stroke(Stroke::new(1.0, theme::stroke())))
             .show(ui, |ui| {
-                self.player_bar(ui);
+                self.top_bar(ui);
             });
 
-        egui::Panel::left("library")
-            .exact_size(LIBRARY_WIDTH)
-            .resizable(false)
-            .frame(side().stroke(Stroke::new(1.0, theme::stroke())))
-            .show(ui, |ui| {
-                self.library_panel.ui(ui, &mut self.library);
-            });
-
-        egui::Panel::right("queue")
-            .exact_size(QUEUE_WIDTH)
-            .resizable(false)
-            .frame(side().stroke(Stroke::new(1.0, theme::stroke())))
-            .show(ui, |ui| {
-                self.queue_panel(ui);
-            });
-
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(theme::bg()).inner_margin(Margin::symmetric(24, 18)))
-            .show(ui, |ui| {
-                self.results_panel(ui);
-            });
+        self.dock_host(ui);
 
         self.theme_editor.show(ui.ctx(), &mut self.themes, &mut self.settings);
+        self.shortcuts_window(ui.ctx());
+        self.drag_ghost(ui.ctx());
+        self.show_notifications(ui.ctx());
+        fx::paint(ui.ctx());
         self.settings_store.update(&self.settings);
 
         // Keep the progress bar moving while audio plays.
@@ -863,6 +1187,25 @@ impl eframe::App for App {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
     }
+}
+
+fn search_box_id() -> egui::Id {
+    egui::Id::new("search-box")
+}
+
+/// Time between one row starting to appear and the next, in seconds.
+const ENTRANCE_STAGGER: f64 = 0.022;
+const ENTRANCE_DURATION: f64 = 0.30;
+/// Rows that fit on screen: after this long every entrance has finished.
+const ENTRANCE_TOTAL: f64 = ENTRANCE_DURATION + 16.0 * ENTRANCE_STAGGER;
+
+/// 0 to 1 progress of row `index` sliding in after the list changed at `started`.
+fn entrance(now: f64, started: f64, index: usize) -> f32 {
+    if !anim::motion_enabled() {
+        return 1.0;
+    }
+    let t = (now - started - index as f64 * ENTRANCE_STAGGER) / ENTRANCE_DURATION;
+    anim::ease_out_cubic(t as f32)
 }
 
 /// Opens the on-disk library cache, or an in-memory one (with a note for the

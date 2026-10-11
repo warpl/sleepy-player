@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::layout::{Layout, NamedLayout};
+
 /// Changes are written this long after the last edit, so dragging a slider
 /// or a window does not hit the disk on every frame.
 const SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -16,11 +18,23 @@ pub struct Settings {
     pub theme: String,
     /// Turn off to make every transition instant.
     pub animations: bool,
+    /// Tint the background with the color of the current song's cover.
+    pub ambient_glow: bool,
+    /// Where each panel lives.
+    pub layout: Layout,
+    /// Layouts the user saved by name.
+    pub saved_layouts: Vec<NamedLayout>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "midnight".to_owned(), animations: true }
+        Self {
+            theme: "midnight".to_owned(),
+            animations: true,
+            ambient_glow: true,
+            layout: Layout::classic(),
+            saved_layouts: Vec::new(),
+        }
     }
 }
 
@@ -96,7 +110,13 @@ mod tests {
     #[test]
     fn round_trips_through_a_file() {
         let path = temp_path("roundtrip");
-        let settings = Settings { theme: "ocean".into(), animations: false };
+        let settings = Settings {
+            theme: "ocean".into(),
+            animations: false,
+            ambient_glow: false,
+            layout: Layout::mirrored(),
+            saved_layouts: vec![NamedLayout { name: "Mine".into(), layout: Layout::focus() }],
+        };
         settings.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), settings);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
