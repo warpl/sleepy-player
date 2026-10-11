@@ -8,14 +8,35 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use eframe::egui::{self, Key, RichText};
+use ytmusic_core::cache::{Cache, CacheHandle};
+use ytmusic_core::config::GoogleConfig;
+use ytmusic_core::library::{Auth, Library, LibraryEvent};
+use ytmusic_core::models;
 
 use crate::audio::Audio;
+use crate::library_ui::LibraryPanel;
 use crate::ytdlp::{self, Track};
 
 const SEARCH_LIMIT: usize = 30;
 /// Within this many seconds of the start, "previous" goes to the last track
 /// instead of restarting the current one, matching most players.
 const RESTART_THRESHOLD: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum SearchSource {
+    #[default]
+    YouTube,
+    Library,
+}
+
+impl SearchSource {
+    fn label(self) -> &'static str {
+        match self {
+            Self::YouTube => "YouTube",
+            Self::Library => "My library",
+        }
+    }
+}
 
 enum Msg {
     SearchDone(Result<Vec<Track>, String>),
@@ -40,7 +61,13 @@ pub struct App {
     seek_drag: Option<f32>,
 
     query: String,
+    search_source: SearchSource,
     results: Vec<Track>,
+    /// Heading above the results, e.g. a playlist name.
+    results_title: String,
+    /// Title for the YouTube search in flight.
+    pending_title: String,
+    results_from_library: bool,
     searching: bool,
 
     queue: Vec<Track>,
@@ -48,14 +75,35 @@ pub struct App {
     downloads: HashMap<String, Download>,
 
     status: String,
+
+    library: Library,
+    library_panel: LibraryPanel,
+    /// Keeps the background runtime alive for the library's async work.
+    _runtime: tokio::runtime::Runtime,
 }
 
 impl App {
-    pub fn new() -> Self {
+    pub fn new(ctx: egui::Context) -> Self {
         let (tx, rx) = mpsc::channel();
         let cache_dir = dirs::cache_dir()
             .unwrap_or_else(std::env::temp_dir)
             .join("ytmusic");
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("library")
+            .enable_all()
+            .build()
+            .expect("failed to start the background runtime");
+        let (cache, cache_note) = open_library_cache();
+        let auth = GoogleConfig::load().map(|config| Auth::from_config(&config));
+        let library = Library::new(
+            runtime.handle().clone(),
+            std::sync::Arc::new(move || ctx.request_repaint()),
+            cache,
+            auth,
+        );
+
         Self {
             tx,
             rx,
@@ -64,12 +112,19 @@ impl App {
             volume: 0.8,
             seek_drag: None,
             query: String::new(),
+            search_source: SearchSource::default(),
             results: Vec::new(),
+            results_title: String::new(),
+            pending_title: String::new(),
+            results_from_library: false,
             searching: false,
             queue: Vec::new(),
             current: None,
             downloads: HashMap::new(),
-            status: String::new(),
+            status: cache_note.unwrap_or_default(),
+            library,
+            library_panel: LibraryPanel::default(),
+            _runtime: runtime,
         }
     }
 
@@ -79,6 +134,7 @@ impl App {
             return;
         }
         self.searching = true;
+        self.pending_title = format!("YouTube: \"{query}\"");
         self.status = format!("Searching for \"{query}\"…");
 
         let tx = self.tx.clone();
@@ -187,7 +243,32 @@ impl App {
         }
     }
 
+    fn show_library_tracks(&mut self, title: String, tracks: Vec<models::Track>) {
+        self.searching = false;
+        self.status = if tracks.is_empty() { "Nothing here.".to_owned() } else { String::new() };
+        self.results = tracks.into_iter().map(into_playable).collect();
+        self.results_title = title;
+        self.results_from_library = true;
+    }
+
+    fn drain_library(&mut self) {
+        for event in self.library.poll() {
+            match event {
+                LibraryEvent::ShowTracks { title, tracks } => self.show_library_tracks(title, tracks),
+                // Signed out: don't leave the user's playlists on screen.
+                LibraryEvent::Cleared => {
+                    if self.results_from_library {
+                        self.results.clear();
+                        self.results_title.clear();
+                        self.results_from_library = false;
+                    }
+                }
+            }
+        }
+    }
+
     fn drain_messages(&mut self, ctx: &egui::Context) {
+        self.drain_library();
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::SearchDone(result) => {
@@ -200,6 +281,8 @@ impl App {
                                 String::new()
                             };
                             self.results = tracks;
+                            self.results_title = std::mem::take(&mut self.pending_title);
+                            self.results_from_library = false;
                         }
                         Err(e) => self.status = format!("Search failed: {e}"),
                     }
@@ -249,9 +332,21 @@ impl App {
 
     fn search_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("search_source")
+                .selected_text(self.search_source.label())
+                .width(90.0)
+                .show_ui(ui, |ui| {
+                    for source in [SearchSource::YouTube, SearchSource::Library] {
+                        ui.selectable_value(&mut self.search_source, source, source.label());
+                    }
+                });
+            let hint = match self.search_source {
+                SearchSource::YouTube => "Search YouTube, or paste a video/playlist URL",
+                SearchSource::Library => "Search your synced playlists and likes",
+            };
             let input = ui.add(
                 egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Search YouTube, or paste a video/playlist URL")
+                    .hint_text(hint)
                     .desired_width(ui.available_width() - 90.0),
             );
             let submit = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -259,8 +354,13 @@ impl App {
                 .add_enabled(!self.searching, egui::Button::new("Search"))
                 .clicked();
             if submit || clicked {
-                let ctx = ui.ctx().clone();
-                self.start_search(&ctx);
+                match self.search_source {
+                    SearchSource::YouTube => {
+                        let ctx = ui.ctx().clone();
+                        self.start_search(&ctx);
+                    }
+                    SearchSource::Library => self.library.search(&self.query),
+                }
             }
         });
     }
@@ -370,10 +470,22 @@ impl App {
 
     fn results_panel(&mut self, ui: &mut egui::Ui) {
         if self.results.is_empty() {
+            let text = if self.searching {
+                "Searching…".to_owned()
+            } else if self.results_from_library {
+                format!("{}: nothing here.", self.results_title)
+            } else {
+                "Search for something to play.".to_owned()
+            };
             ui.centered_and_justified(|ui| {
-                ui.label(if self.searching { "Searching…" } else { "Search for something to play." });
+                ui.label(text);
             });
             return;
+        }
+
+        if !self.results_title.is_empty() {
+            ui.heading(&self.results_title);
+            ui.separator();
         }
 
         let mut play_from = None;
@@ -429,6 +541,10 @@ impl eframe::App for App {
             self.now_playing(ui);
         });
 
+        egui::Panel::left("library").default_size(230.0).show(ui, |ui| {
+            self.library_panel.ui(ui, &mut self.library);
+        });
+
         egui::Panel::left("queue").default_size(260.0).show(ui, |ui| {
             self.queue_panel(ui);
         });
@@ -442,6 +558,23 @@ impl eframe::App for App {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
     }
+}
+
+/// Opens the on-disk library cache, or an in-memory one (with a note for the
+/// status line) if the file cannot be used.
+fn open_library_cache() -> (CacheHandle, Option<String>) {
+    match Cache::open(Cache::default_path()) {
+        Ok(cache) => (CacheHandle::new(cache), None),
+        Err(e) => {
+            let memory = Cache::open_in_memory().expect("in-memory SQLite is always available");
+            (CacheHandle::new(memory), Some(format!("Library cache unavailable ({e}); changes will not be saved.")))
+        }
+    }
+}
+
+/// Library tracks play through the same yt-dlp path as search results.
+fn into_playable(track: models::Track) -> Track {
+    Track { id: track.video_id, title: track.title, channel: track.artist, duration: track.duration }
 }
 
 fn fmt_time(d: Duration) -> String {

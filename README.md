@@ -40,8 +40,9 @@ cargo run --release
 ## Google account, library and cache (`ytmusic_core`)
 
 The `ytmusic_core` library (in `src/`) adds Google sign-in and a local mirror of
-your YouTube library. It is separate from the yt-dlp player above and is not wired
-into the UI yet. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
+your YouTube library, and the app has a **Library** sidebar on the left that uses it.
+Tracks you open there are played by the same yt-dlp player as search results. See
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
 
 - **Sign-in:** OAuth 2.0 loopback flow with PKCE, automatic token refresh, tokens
   stored in the OS keyring (Secret Service / Windows Credential Manager) with a
@@ -53,7 +54,27 @@ into the UI yet. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design
   driven by `tokio::sync::mpsc` channels. Audio output plugs in through the
   `PlaybackBackend` trait.
 
-### Try it
+### Using it in the app
+
+1. Create a Google OAuth client ID (steps below) and start the app with
+   `cargo run --release`.
+2. If no client ID is configured, the sidebar shows a setup form. Paste the client
+   ID and secret and click **Save**. They are stored in `config.json` in your config
+   directory (`%APPDATA%\ytmusic` on Windows, `~/.config/ytmusic` on Linux).
+   Alternatively set `YTMUSIC_CLIENT_ID` and `YTMUSIC_CLIENT_SECRET` before launching;
+   these take precedence over the file.
+3. Click **Sign in with Google** and approve in the browser. The first sync starts
+   automatically; later launches re-sync only if the last sync is over 30 minutes old.
+   **Sync now** forces one.
+4. Click **Liked videos** or a playlist to list its tracks, then use ▶ or + as with
+   search results. Choose **My library** next to the search box to search your synced
+   tracks offline.
+5. **Sign out** revokes the grant at Google and deletes the offline copy of your library.
+
+The client secret in `config.json` is stored as plain text (file mode `0600` on Linux);
+Google does not treat it as confidential for desktop apps.
+
+### Try the library without the UI
 
 1. In the [Google Cloud Console](https://console.cloud.google.com/) create a project
    and enable **YouTube Data API v3**.

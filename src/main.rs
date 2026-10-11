@@ -5,6 +5,7 @@
 
 mod app;
 mod audio;
+mod library_ui;
 mod ytdlp;
 
 use eframe::egui;
@@ -21,6 +22,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "YT Music",
         options,
-        Box::new(|_cc| Ok(Box::new(app::App::new()))),
+        Box::new(|cc| Ok(Box::new(app::App::new(cc.egui_ctx.clone())))),
     )
 }

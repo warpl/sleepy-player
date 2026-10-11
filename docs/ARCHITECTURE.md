@@ -6,6 +6,8 @@
 src/
   lib.rs            crate `ytmusic_core`
   models.rs         Playlist, Track, Channel, Privacy
+  config.rs         GoogleConfig: client ID/secret from the environment or config.json
+  library.rs        Library: GUI-free controller (auth state, sync, cache reads, sign-out)
   auth/
     mod.rs          AuthError, Google Cloud setup checklist
     oauth.rs        OAuthConfig, OAuthClient (auth URL, code exchange, refresh, revoke), TokenSet
@@ -25,7 +27,8 @@ src/
     queue.rs        Queue with repeat modes
     prefetch.rs     PrefetchTrigger (80 % rule)
     worker.rs       the worker loop
-  main.rs, app.rs, audio.rs, ytdlp.rs    existing egui + yt-dlp player (unchanged)
+  main.rs, app.rs, audio.rs, ytdlp.rs    egui + yt-dlp player; app.rs hosts the library
+  library_ui.rs     the Library sidebar (draws Library state, forwards clicks)
 examples/login_sync.rs                   sign in, sync, print the cache
 ```
 
@@ -80,6 +83,29 @@ public interface, using them from a third-party client violates Google's terms a
 puts the account at risk, and they change without notice. This project does not
 implement that path. Stream URLs are likewise out of scope: the player core never
 asks YouTube for audio itself.
+
+## Library controller and UI
+
+`library::Library` is the only thing the UI talks to. It owns the auth state
+(`Unconfigured`, `Checking`, `SignedOut`, `SigningIn`, `SignedIn`), the sync state, a
+`Snapshot` of the cached library and the current view. The UI calls its actions
+(`sign_in`, `sync`, `open_playlist`, `search`, ...) and calls `poll()` once per frame,
+which applies finished background work and returns `LibraryEvent`s
+(`ShowTracks`, `Cleared`). Slow work runs on a Tokio runtime owned by the app; a
+repaint callback wakes egui when results arrive.
+
+- The cached library is shown immediately, signed in or not.
+- At startup a signed-in library is re-synced only if the last sync is over 30
+  minutes old, to spare the daily quota.
+- If a sync discovers the sign-in has expired, the state returns to `SignedOut`.
+- Sign-out waits for any running sync, revokes the grant, deletes the stored token and
+  wipes the cache, so nothing can be written back after the wipe.
+- The browser opener is injectable, which lets the tests run the whole OAuth round
+  trip (consent URL, loopback redirect, code exchange, first sync) without a browser.
+
+Library tracks are converted to the player's own `Track` type and queued like search
+results, so they play through the existing yt-dlp path. The new `player` module is not
+used by the app yet.
 
 ## Cache
 

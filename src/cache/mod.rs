@@ -231,6 +231,11 @@ impl Cache {
         Ok(())
     }
 
+    pub fn liked_count(&self) -> Result<usize, CacheError> {
+        let count: i64 = self.conn.query_row("SELECT COUNT(*) FROM liked_tracks", [], |r| r.get(0))?;
+        Ok(count.max(0) as usize)
+    }
+
     pub fn liked(&self) -> Result<Vec<Track>, CacheError> {
         let mut stmt = self.conn.prepare(
             "SELECT t.video_id, t.title, t.artist, t.duration_ms, t.thumbnail_url, t.category_id
@@ -286,6 +291,16 @@ impl Cache {
         let params = words.iter().flat_map(|w| [w, w]);
         let rows = stmt.query_map(params_from_iter(params), track_from_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Removes every cached item and sync timestamp, e.g. on sign-out.
+    pub fn clear(&mut self) -> Result<(), CacheError> {
+        let tx = self.conn.transaction()?;
+        for table in ["playlist_tracks", "liked_tracks", "subscriptions", "playlists", "tracks", "sync_state"] {
+            tx.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Unix seconds of the last successful sync of `resource`, if any.

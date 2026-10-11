@@ -8,12 +8,16 @@
 //! - [`auth`]: loopback OAuth flow with PKCE, token refresh, credential storage
 //! - [`api`]: [`api::YtMusicClient`], typed access to the signed-in user's library
 //! - [`models`]: plain data types shared by every layer
+//! - [`config`]: Google OAuth client credentials (environment or config file)
+//! - [`library`]: GUI-free controller tying sign-in, sync and cache together
 //! - [`cache`]: SQLite mirror of the library for instant, offline-capable startup
 //! - [`player`]: queue, prefetch policy and the async playback worker
 
 pub mod api;
 pub mod auth;
 pub mod cache;
+pub mod config;
+pub mod library;
 pub mod models;
 pub mod player;
 

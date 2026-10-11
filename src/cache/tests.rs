@@ -182,6 +182,26 @@ fn databases_from_newer_versions_are_refused() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn clear_removes_everything_and_the_cache_stays_usable() {
+    let mut c = cache();
+    c.replace_playlists(&[playlist("P", "Mix")]).unwrap();
+    c.replace_playlist_tracks("P", &[track("a", "Alpha", "X")]).unwrap();
+    c.replace_liked(&[track("b", "Beta", "Y")]).unwrap();
+    c.replace_subscriptions(&[Channel { id: "1".into(), title: "One".into(), thumbnail_url: None }]).unwrap();
+    assert_eq!(c.liked_count().unwrap(), 1);
+
+    c.clear().unwrap();
+    assert!(c.playlists().unwrap().is_empty());
+    assert!(c.subscriptions().unwrap().is_empty());
+    assert_eq!(c.liked_count().unwrap(), 0);
+    assert!(c.search_tracks("a", 10).unwrap().is_empty());
+    assert_eq!(c.last_synced(RESOURCE_PLAYLISTS).unwrap(), None);
+
+    c.replace_playlists(&[playlist("Q", "Fresh")]).unwrap();
+    assert_eq!(c.playlists().unwrap().len(), 1);
+}
+
 // ---- sync ---------------------------------------------------------------
 
 fn client_for(api: &MockServer) -> YtMusicClient {
