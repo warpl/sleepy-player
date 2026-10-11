@@ -11,6 +11,7 @@
 //! | Liked songs                 | yes, as the "liked videos" playlist; see below     |
 //! | Subscribed artists/channels | yes (`subscriptions`)                              |
 //! | Search                      | yes (`search_music`), 100 quota units per call     |
+//! | Like / unlike a song        | yes (`rate`), needs the `youtube` scope, 50 units  |
 //! | Watch / play history        | not exposed by the API (removed in 2016)           |
 //! | Saved albums, YTM mixes     | not exposed                                        |
 //! | Song / artist radio         | not exposed (`relatedToVideoId` was removed)       |
@@ -63,6 +64,22 @@ pub enum ApiError {
     Http { status: u16, message: String },
     #[error("unexpected response: {0}")]
     Malformed(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rating {
+    Like,
+    /// Removes an existing like.
+    None,
+}
+
+impl Rating {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Like => "like",
+            Self::None => "none",
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -190,6 +207,15 @@ impl YtMusicClient {
         Ok(tracks)
     }
 
+    /// Likes a video, or removes the like. Setting a rating is idempotent.
+    /// Needs the `youtube` scope (see [`TokenManager::can_rate`]) and costs
+    /// 50 quota units per call.
+    pub async fn rate(&self, video_id: &str, rating: Rating) -> Result<(), ApiError> {
+        self.request(Method::POST, "videos/rate", &[("id", video_id), ("rating", rating.as_str())])
+            .await
+            .map(|_| ())
+    }
+
     // ---- internals ------------------------------------------------------
 
     /// Fills in duration and category, which playlist items do not carry.
@@ -245,6 +271,14 @@ impl YtMusicClient {
     }
 
     async fn get_json<T: DeserializeOwned>(&self, endpoint: &str, query: &[(&str, &str)]) -> Result<T, ApiError> {
+        let body = self.request(Method::GET, endpoint, query).await?;
+        serde_json::from_str(&body).map_err(|e| ApiError::Malformed(e.to_string()))
+    }
+
+    /// Sends one authenticated request and returns the response body (empty
+    /// for `204 No Content`). Refreshes the token once on 401 and retries
+    /// transient failures; only idempotent calls are made through here.
+    async fn request(&self, method: Method, endpoint: &str, query: &[(&str, &str)]) -> Result<String, ApiError> {
         let url = format!("{}/{endpoint}", self.base_url);
         let mut token = self.tokens.access_token().await?;
         let mut refreshed = false;
@@ -253,7 +287,7 @@ impl YtMusicClient {
         loop {
             let response = self
                 .http
-                .request(Method::GET, &url)
+                .request(method.clone(), &url)
                 .bearer_auth(&token)
                 .query(query)
                 .send()
@@ -261,8 +295,10 @@ impl YtMusicClient {
 
             let response = match response {
                 Ok(r) => r,
-                // Connection-level failures are retried a couple of times.
-                Err(e) if (e.is_connect() || e.is_timeout()) && attempt + 1 < MAX_ATTEMPTS => {
+                // Connection-level failures are retried a couple of times. That
+                // includes a pooled connection the server closed while idle,
+                // which surfaces as a request error and is common after a pause.
+                Err(e) if (e.is_connect() || e.is_timeout() || e.is_request()) && attempt + 1 < MAX_ATTEMPTS => {
                     attempt += 1;
                     tokio::time::sleep(self.retry_delay * 2u32.pow(attempt - 1)).await;
                     continue;
@@ -272,8 +308,7 @@ impl YtMusicClient {
 
             let status = response.status();
             if status.is_success() {
-                let body = response.text().await?;
-                return serde_json::from_str(&body).map_err(|e| ApiError::Malformed(e.to_string()));
+                return Ok(response.text().await?);
             }
 
             if status == StatusCode::UNAUTHORIZED && !refreshed {

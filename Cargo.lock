@@ -1999,6 +1999,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -5640,6 +5642,7 @@ dependencies = [
  "base64",
  "dirs",
  "eframe",
+ "image",
  "keyring",
  "rand",
  "reqwest",

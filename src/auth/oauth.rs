@@ -10,6 +10,9 @@ use url::Url;
 use super::AuthError;
 
 pub const SCOPE_YOUTUBE_READONLY: &str = "https://www.googleapis.com/auth/youtube.readonly";
+/// Read and write access to the account, needed to like songs (`videos.rate`).
+pub const SCOPE_YOUTUBE: &str = "https://www.googleapis.com/auth/youtube";
+pub const SCOPE_YOUTUBE_FORCE_SSL: &str = "https://www.googleapis.com/auth/youtube.force-ssl";
 
 #[derive(Debug, Clone)]
 pub struct OAuthConfig {
@@ -24,12 +27,12 @@ pub struct OAuthConfig {
 }
 
 impl OAuthConfig {
-    /// Google endpoints with the read-only YouTube scope.
+    /// Google endpoints with the `youtube` scope (read and write, so songs can be liked).
     pub fn google(client_id: impl Into<String>, client_secret: Option<String>) -> Self {
         Self {
             client_id: client_id.into(),
             client_secret,
-            scopes: vec![SCOPE_YOUTUBE_READONLY.to_owned()],
+            scopes: vec![SCOPE_YOUTUBE.to_owned()],
             auth_url: "https://accounts.google.com/o/oauth2/v2/auth".to_owned(),
             token_url: "https://oauth2.googleapis.com/token".to_owned(),
             revoke_url: "https://oauth2.googleapis.com/revoke".to_owned(),
@@ -215,7 +218,7 @@ mod tests {
         assert_eq!(pairs["code_challenge"], "ch");
         assert_eq!(pairs["code_challenge_method"], "S256");
         assert_eq!(pairs["access_type"], "offline");
-        assert_eq!(pairs["scope"], SCOPE_YOUTUBE_READONLY);
+        assert_eq!(pairs["scope"], SCOPE_YOUTUBE);
         assert_eq!(pairs["redirect_uri"], "http://127.0.0.1:9/callback");
     }
 

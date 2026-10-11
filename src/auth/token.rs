@@ -40,6 +40,22 @@ impl TokenManager {
         matches!(*state, State::Active(_))
     }
 
+    /// True if the saved sign-in may change ratings (like songs): it was
+    /// granted the `youtube` or `youtube.force-ssl` scope. Tokens issued
+    /// before that scope was requested only have read access.
+    pub async fn can_rate(&self) -> bool {
+        let mut state = self.state.lock().await;
+        self.ensure_loaded(&mut state).await;
+        let State::Active(tokens) = &*state else {
+            return false;
+        };
+        tokens.scope.as_deref().is_some_and(|scopes| {
+            scopes
+                .split_whitespace()
+                .any(|s| s == super::SCOPE_YOUTUBE || s == super::SCOPE_YOUTUBE_FORCE_SSL)
+        })
+    }
+
     /// Runs the browser sign-in and persists the result. See [`flow::login`].
     pub async fn sign_in(
         &self,
@@ -176,6 +192,23 @@ mod tests {
 
     fn token_server() -> impl Fn(&crate::testutil::Recorded) -> (u16, String) + Send + Sync + 'static {
         |_| (200, r#"{"access_token":"fresh","expires_in":3600}"#.to_owned())
+    }
+
+    #[tokio::test]
+    async fn rating_needs_a_write_scope() {
+        let server = MockServer::start(token_server()).await;
+        let with_scope = |scope: Option<&str>| {
+            let store = Arc::new(MemoryStore::default());
+            let mut t = tokens("a", now_unix() + 3600);
+            t.scope = scope.map(str::to_owned);
+            store.save(&t).unwrap();
+            manager(&server, store)
+        };
+        assert!(with_scope(Some("https://www.googleapis.com/auth/youtube")).can_rate().await);
+        assert!(with_scope(Some("openid https://www.googleapis.com/auth/youtube.force-ssl")).can_rate().await);
+        assert!(!with_scope(Some("https://www.googleapis.com/auth/youtube.readonly")).can_rate().await);
+        assert!(!with_scope(None).can_rate().await);
+        assert!(!manager(&server, Arc::new(MemoryStore::default())).can_rate().await);
     }
 
     #[tokio::test]

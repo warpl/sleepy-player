@@ -12,7 +12,8 @@
 //!    add your Google account as a test user. Refresh tokens issued to
 //!    testing apps expire after 7 days; publish the app to avoid that.
 //! 3. Create credentials of type **OAuth client ID → Desktop app**.
-//! 4. Request only `https://www.googleapis.com/auth/youtube.readonly`.
+//! 4. Under Data Access, add `https://www.googleapis.com/auth/youtube`. It
+//!    allows liking songs; `youtube.readonly` is enough if you only read.
 
 mod flow;
 mod loopback;
@@ -22,7 +23,7 @@ mod store;
 mod token;
 
 pub use flow::login;
-pub use oauth::{OAuthClient, OAuthConfig, SCOPE_YOUTUBE_READONLY, TokenSet};
+pub use oauth::{OAuthClient, OAuthConfig, SCOPE_YOUTUBE, SCOPE_YOUTUBE_FORCE_SSL, SCOPE_YOUTUBE_READONLY, TokenSet};
 pub use store::{FallbackStore, FileStore, MemoryStore, TokenStore, default_store};
 pub use token::TokenManager;
 

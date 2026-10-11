@@ -305,3 +305,68 @@ async fn signed_out_clients_fail_before_touching_the_network() {
     assert!(matches!(client.my_playlists().await, Err(ApiError::Auth(AuthError::NotSignedIn))));
     assert!(api.requests().is_empty());
 }
+
+#[tokio::test]
+async fn rate_posts_the_video_and_rating() {
+    let api = MockServer::start(|_| (204, String::new())).await;
+    let client = client_for(&api, None, "tok");
+
+    client.rate("vid1", Rating::Like).await.unwrap();
+    client.rate("vid1", Rating::None).await.unwrap();
+
+    let reqs = api.requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].method, "POST");
+    assert_eq!(endpoint(&reqs[0]), "videos/rate");
+    assert_eq!(reqs[0].query("id").as_deref(), Some("vid1"));
+    assert_eq!(reqs[0].query("rating").as_deref(), Some("like"));
+    assert_eq!(reqs[0].header("authorization"), Some("Bearer tok"));
+    assert_eq!(reqs[1].query("rating").as_deref(), Some("none"));
+}
+
+#[tokio::test]
+async fn rate_refreshes_an_expired_token_and_retries() {
+    let token_server = MockServer::start(|_| (200, r#"{"access_token":"fresh","expires_in":3600}"#.into())).await;
+    let api = MockServer::start(|req| match req.header("authorization") {
+        Some("Bearer fresh") => (204, String::new()),
+        _ => (401, r#"{"error":{"code":401,"message":"expired"}}"#.into()),
+    })
+    .await;
+
+    client_for(&api, Some(&token_server), "stale").rate("v", Rating::Like).await.unwrap();
+    assert_eq!(api.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn rate_with_a_read_only_token_reports_missing_permission() {
+    let api = MockServer::start(|_| {
+        (403, r#"{"error":{"code":403,"message":"Insufficient Permission","errors":[{"reason":"insufficientPermissions"}]}}"#.into())
+    })
+    .await;
+    match client_for(&api, None, "tok").rate("v", Rating::Like).await.unwrap_err() {
+        ApiError::Forbidden(msg) => assert!(msg.contains("insufficientPermissions")),
+        other => panic!("got {other:?}"),
+    }
+    assert_eq!(api.requests().len(), 1, "permission errors are not retried");
+}
+
+#[tokio::test]
+async fn dropped_connections_are_retried_for_reads_and_for_rating() {
+    // The first two connections are closed without an answer, like a stale
+    // keep-alive connection the server gave up on.
+    let api = MockServer::start_dropping(2, |_| (200, r#"{"items":[]}"#.into())).await;
+    let client = client_for(&api, None, "tok");
+    assert!(client.my_playlists().await.unwrap().is_empty());
+    assert_eq!(api.requests().len(), 1, "succeeded on the third connection");
+
+    let api = MockServer::start_dropping(1, |_| (204, String::new())).await;
+    client_for(&api, None, "tok").rate("v", Rating::Like).await.unwrap();
+    assert_eq!(api.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn connections_that_keep_dropping_give_up_with_a_network_error() {
+    let api = MockServer::start_dropping(10, |_| (200, "{}".into())).await;
+    let err = client_for(&api, None, "tok").rate("v", Rating::Like).await.unwrap_err();
+    assert!(matches!(err, ApiError::Network(_)), "got {err:?}");
+}

@@ -9,7 +9,8 @@ through [yt-dlp](https://github.com/yt-dlp/yt-dlp).
 
 - Search YouTube, or paste a video or playlist URL
 - Play a result (queues the whole result list from that point) or add it to the queue
-- Play/pause, previous/next, seek, volume, queue panel
+- Play/pause, previous/next, seek, volume, a queue panel, album art
+- Library sidebar with your playlists and liked songs, a **Music only** filter, and a ♥ to like songs
 - Space toggles play/pause (when the search box is not focused)
 - The next track is downloaded in the background while the current one plays
 - Downloaded audio is cached, so replaying a track starts instantly
@@ -47,8 +48,9 @@ Tracks you open there are played by the same yt-dlp player as search results. Se
 - **Sign-in:** OAuth 2.0 loopback flow with PKCE, automatic token refresh, tokens
   stored in the OS keyring (Secret Service / Windows Credential Manager) with a
   `0600` file fallback.
-- **Library:** playlists you created, liked videos, subscriptions and search via the
-  official YouTube Data API v3.
+- **Library:** playlists you created, liked songs, subscriptions and search via the
+  official YouTube Data API v3. Videos known not to be music are hidden by default.
+- **Liking:** the ♥ on a song likes or unlikes it on YouTube (`videos.rate`).
 - **Cache:** SQLite, so the library loads instantly and offline.
 - **Player core:** queue, repeat modes, 80 % prefetch trigger and an async worker
   driven by `tokio::sync::mpsc` channels. Audio output plugs in through the
@@ -66,10 +68,24 @@ Tracks you open there are played by the same yt-dlp player as search results. Se
 3. Click **Sign in with Google** and approve in the browser. The first sync starts
    automatically; later launches re-sync only if the last sync is over 30 minutes old.
    **Sync now** forces one.
-4. Click **Liked videos** or a playlist to list its tracks, then use ▶ or + as with
-   search results. Choose **My library** next to the search box to search your synced
-   tracks offline.
+4. Click **Liked songs** or a playlist to list its tracks. Click a row to play it (the
+   whole list is queued from there), **+** to queue it, **♥** to like it. Choose **My
+   library** next to the search box to search your synced songs offline.
+   **Music only** (on by default) hides videos YouTube categorizes as non-music, such as
+   podcasts and vlogs; turn it off if a song is missing.
 5. **Sign out** revokes the grant at Google and deletes the offline copy of your library.
+
+#### Liking songs
+
+Liking writes to your account, so the app asks for the broader
+`https://www.googleapis.com/auth/youtube` permission instead of `youtube.readonly`.
+
+- Add that scope under **Data Access** in your Google Cloud project.
+- If you signed in with an older version of the app, the sidebar says "Liking is off".
+  **Sign out** and **sign in again** once to grant it.
+- Each like or unlike costs 50 of your 10,000 daily API quota units.
+- Liking is optimistic: the heart changes at once and is put back, with a message, if
+  YouTube rejects the request.
 
 The client secret in `config.json` is stored as plain text (file mode `0600` on Linux);
 Google does not treat it as confidential for desktop apps.
@@ -78,7 +94,8 @@ Google does not treat it as confidential for desktop apps.
 
 1. In the [Google Cloud Console](https://console.cloud.google.com/) create a project
    and enable **YouTube Data API v3**.
-2. Configure the OAuth consent screen and add your account as a test user.
+2. Configure the OAuth consent screen, add your account as a test user, and under
+   **Data Access** add the `https://www.googleapis.com/auth/youtube` scope.
 3. Create an **OAuth client ID** of type **Desktop app**.
 4. Run:
 
@@ -95,6 +112,18 @@ Build without the OS keyring (file storage only) using
 
 Watch history, playlists saved from other people, saved albums, YouTube Music mixes
 and song/artist radio are not available through the YouTube Data API. "Liked songs"
-is the liked-videos playlist filtered to the Music category. The client does not use
+is the liked-videos playlist, restricted to the Music category while **Music only** is
+on, since YouTube Music's own "Liked Music" list is not exposed. The client does not use
 YouTube Music's private InnerTube endpoints; see the architecture notes for why.
 
+### Trying the UI without a Google account
+
+`examples/seed_demo.rs` fills a library cache with made-up songs:
+
+```sh
+cargo run --example seed_demo -- /path/to/library.db
+```
+
+Point the app at it by launching with `XDG_CACHE_HOME` set to a directory containing
+`ytmusic/library.db` (Linux). Album art comes from `https://i.ytimg.com/vi/<id>/mqdefault.jpg`;
+set `YTMUSIC_THUMBNAIL_BASE` to use another host, for example behind a proxy.

@@ -202,6 +202,66 @@ fn clear_removes_everything_and_the_cache_stays_usable() {
     assert_eq!(c.playlists().unwrap().len(), 1);
 }
 
+fn typed(id: &str, title: &str, category: Option<&str>) -> Track {
+    let mut t = track(id, title, "Artist");
+    t.category_id = category.map(str::to_owned);
+    t
+}
+
+#[test]
+fn music_only_hides_known_non_music_but_keeps_unclassified_tracks() {
+    let mut c = cache();
+    c.replace_playlists(&[playlist("P", "Mix")]).unwrap();
+    let tracks = [typed("m", "Song", Some("10")), typed("v", "Vlog", Some("22")), typed("u", "Unknown", None)];
+    c.replace_playlist_tracks("P", &tracks).unwrap();
+    c.replace_liked(&tracks).unwrap();
+
+    let ids = |v: Vec<Track>| v.into_iter().map(|t| t.video_id).collect::<Vec<_>>();
+    assert_eq!(ids(c.playlist_tracks_filtered("P", true).unwrap()), ["m", "u"]);
+    assert_eq!(ids(c.playlist_tracks_filtered("P", false).unwrap()), ["m", "v", "u"]);
+    assert_eq!(ids(c.liked_filtered(true).unwrap()), ["m", "u"]);
+    assert_eq!(ids(c.search_tracks_filtered("", 10, true).unwrap()), Vec::<String>::new());
+    assert_eq!(c.search_tracks_filtered("o", 10, true).unwrap().len(), 2); // Song, Unknown
+    assert_eq!(c.search_tracks_filtered("o", 10, false).unwrap().len(), 3); // + Vlog
+
+    let music = c.counts(true).unwrap();
+    assert_eq!((music.liked, music.playlists["P"]), (2, 2));
+    let all = c.counts(false).unwrap();
+    assert_eq!((all.liked, all.playlists["P"]), (3, 3));
+}
+
+#[test]
+fn liking_puts_the_track_first_and_unliking_removes_it() {
+    let mut c = cache();
+    c.replace_liked(&[typed("a", "Alpha", Some("10")), typed("b", "Beta", Some("10"))]).unwrap();
+
+    c.add_liked(&typed("n", "New", None)).unwrap();
+    let ids: Vec<_> = c.liked().unwrap().into_iter().map(|t| t.video_id).collect();
+    assert_eq!(ids, ["n", "a", "b"]);
+
+    c.add_liked(&typed("n", "New", None)).unwrap(); // idempotent
+    assert_eq!(c.liked_count().unwrap(), 3);
+
+    c.add_liked(&typed("a", "Alpha", Some("10"))).unwrap(); // re-like moves it up
+    let ids: Vec<_> = c.liked().unwrap().into_iter().map(|t| t.video_id).collect();
+    assert_eq!(ids, ["a", "n", "b"]);
+
+    assert!(c.liked_ids().unwrap().contains("n"));
+    c.remove_liked("n").unwrap();
+    assert!(!c.liked_ids().unwrap().contains("n"));
+    assert!(c.search_tracks("new", 10).unwrap().is_empty(), "orphaned track pruned");
+    c.remove_liked("missing").unwrap(); // harmless
+}
+
+#[test]
+fn likes_work_on_an_empty_cache() {
+    let mut c = cache();
+    c.add_liked(&typed("a", "Alpha", None)).unwrap();
+    c.add_liked(&typed("b", "Beta", None)).unwrap();
+    let ids: Vec<_> = c.liked().unwrap().into_iter().map(|t| t.video_id).collect();
+    assert_eq!(ids, ["b", "a"]);
+}
+
 // ---- sync ---------------------------------------------------------------
 
 fn client_for(api: &MockServer) -> YtMusicClient {

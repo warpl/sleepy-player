@@ -29,6 +29,9 @@ src/
     worker.rs       the worker loop
   main.rs, app.rs, audio.rs, ytdlp.rs    egui + yt-dlp player; app.rs hosts the library
   library_ui.rs     the Library sidebar (draws Library state, forwards clicks)
+  theme.rs          palette and global egui styling
+  widgets.rs        shape-drawn icons, song/queue rows, nav items, toggle switch
+  thumbs.rs         album-art downloader: fetch, center-crop, cache as textures
 examples/login_sync.rs                   sign in, sync, print the cache
 ```
 
@@ -53,6 +56,9 @@ app                    browser                 Google
   already renewed.
 - `invalid_grant` on refresh clears the stored tokens and returns
   `AuthError::ReauthRequired`. Network errors keep them.
+- The default scope is `youtube` (read and write) so songs can be liked. `TokenManager::can_rate`
+  checks the saved token's granted scopes; sign-ins from before that scope was requested
+  are read-only and must be repeated once.
 - Apps in "Testing" status get refresh tokens that expire after 7 days. Publish the
   consent screen to avoid that.
 - The token file is protected by permissions only (not encrypted). The OS keyring is
@@ -68,6 +74,7 @@ app                    browser                 Google
 | `playlist_tracks` | `playlistItems` + `videos` (durations, category) | ~2 per 50 |
 | `liked_videos` / `liked_music` | `channels` -> likes playlist -> `playlistItems` + `videos` | ~2 per 50 |
 | `subscriptions` | `subscriptions?mine=true` | 1 per 50 |
+| `rate` (like / unlike) | `videos/rate` (POST) | 50 |
 | `search_music` | `search` + `videos` | 101 |
 
 The default daily quota is 10,000 units. Quota errors are reported as
@@ -95,6 +102,11 @@ which applies finished background work and returns `LibraryEvent`s
 repaint callback wakes egui when results arrive.
 
 - The cached library is shown immediately, signed in or not.
+- **Music only** (default on) filters every list, search and count in SQL to videos whose
+  category is Music or not yet known. `set_music_only` refreshes the open list.
+- `set_liked` updates the heart at once, calls `videos/rate`, then records the change in
+  the cache; on failure the heart is restored and the reason shown. A read-only token
+  gets an explanation instead of a request.
 - At startup a signed-in library is re-synced only if the last sync is over 30
   minutes old, to spare the daily quota.
 - If a sync discovers the sign-in has expired, the state returns to `SignedOut`.
@@ -106,6 +118,17 @@ repaint callback wakes egui when results arrive.
 Library tracks are converted to the player's own `Track` type and queued like search
 results, so they play through the existing yt-dlp path. The new `player` module is not
 used by the app yet.
+
+## Interface
+
+The window follows YouTube Music's layout: the library on the left, the song list in the
+middle, "Up next" on the right and a player bar along the bottom. Everything is drawn by
+the app itself. Icons (play, pause, skip, heart, plus, close) are painted from shapes, so
+they look identical on every platform. Heart outlines are stroked as separate segments
+with round joints because egui's path stroke spikes at sharp corners. Song lists are
+virtualized, so playlists with thousands of tracks stay smooth. Album art is fetched in
+the background (at most six downloads at once), center-cropped to a square and cached
+as textures; the cache is cleared when it passes 500 entries.
 
 ## Cache
 
@@ -122,7 +145,8 @@ sync_state(resource, synced_at)
 ```
 
 Writes are one transaction per resource and orphaned tracks are pruned in the same
-transaction. If one playlist fails to sync, its previous contents stay. Library
+transaction. If one playlist fails to sync, its previous contents stay. Likes made in the app are written to the
+cache (`add_liked`, `remove_liked`) so lists are right before the next sync. Library
 search (`Cache::search_tracks`) is offline and requires every word to match title or
 artist; `LIKE` wildcards in the query are escaped.
 

@@ -6,6 +6,7 @@
 
 mod sync;
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -58,6 +59,18 @@ CREATE TABLE sync_state (
     synced_at INTEGER NOT NULL
 );
 ";
+
+/// Hides videos known not to be music. Tracks with no category yet (just
+/// liked from search, say) stay visible until the next sync classifies them.
+const MUSIC_ONLY: &str = "(t.category_id IS NULL OR t.category_id = '10')";
+
+/// Track counts for the sidebar.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Counts {
+    pub liked: usize,
+    /// Tracks per playlist id; playlists with no tracks are absent.
+    pub playlists: HashMap<String, usize>,
+}
 
 pub const RESOURCE_PLAYLISTS: &str = "playlists";
 pub const RESOURCE_LIKED: &str = "liked";
@@ -204,11 +217,17 @@ impl Cache {
     }
 
     pub fn playlist_tracks(&self, playlist_id: &str) -> Result<Vec<Track>, CacheError> {
-        let mut stmt = self.conn.prepare(
+        self.playlist_tracks_filtered(playlist_id, false)
+    }
+
+    /// Like [`Cache::playlist_tracks`], optionally hiding non-music videos.
+    pub fn playlist_tracks_filtered(&self, playlist_id: &str, music_only: bool) -> Result<Vec<Track>, CacheError> {
+        let filter = if music_only { format!("AND {MUSIC_ONLY}") } else { String::new() };
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT t.video_id, t.title, t.artist, t.duration_ms, t.thumbnail_url, t.category_id
              FROM playlist_tracks pt JOIN tracks t ON t.video_id = pt.video_id
-             WHERE pt.playlist_id = ?1 ORDER BY pt.position",
-        )?;
+             WHERE pt.playlist_id = ?1 {filter} ORDER BY pt.position"
+        ))?;
         let rows = stmt.query_map([playlist_id], track_from_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -237,12 +256,69 @@ impl Cache {
     }
 
     pub fn liked(&self) -> Result<Vec<Track>, CacheError> {
-        let mut stmt = self.conn.prepare(
+        self.liked_filtered(false)
+    }
+
+    /// Like [`Cache::liked`], optionally hiding non-music videos. Newest first.
+    pub fn liked_filtered(&self, music_only: bool) -> Result<Vec<Track>, CacheError> {
+        let filter = if music_only { format!("WHERE {MUSIC_ONLY}") } else { String::new() };
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT t.video_id, t.title, t.artist, t.duration_ms, t.thumbnail_url, t.category_id
-             FROM liked_tracks l JOIN tracks t ON t.video_id = l.video_id ORDER BY l.position",
-        )?;
+             FROM liked_tracks l JOIN tracks t ON t.video_id = l.video_id {filter} ORDER BY l.position"
+        ))?;
         let rows = stmt.query_map([], track_from_row)?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// IDs of every liked video, for drawing like buttons.
+    pub fn liked_ids(&self) -> Result<HashSet<String>, CacheError> {
+        let mut stmt = self.conn.prepare("SELECT video_id FROM liked_tracks")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Records a like made in the app so the list is right before the next
+    /// sync. The track goes to the front; liking twice keeps one entry.
+    pub fn add_liked(&mut self, track: &Track) -> Result<(), CacheError> {
+        let tx = self.conn.transaction()?;
+        upsert_tracks(&tx, std::slice::from_ref(track))?;
+        tx.execute("DELETE FROM liked_tracks WHERE video_id = ?1", [&track.video_id])?;
+        tx.execute(
+            "INSERT INTO liked_tracks (position, video_id)
+             VALUES ((SELECT COALESCE(MIN(position), 1) - 1 FROM liked_tracks), ?1)",
+            [&track.video_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn remove_liked(&mut self, video_id: &str) -> Result<(), CacheError> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM liked_tracks WHERE video_id = ?1", [video_id])?;
+        prune_tracks(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Track counts per playlist and for likes.
+    pub fn counts(&self, music_only: bool) -> Result<Counts, CacheError> {
+        let filter = if music_only { format!("WHERE {MUSIC_ONLY}") } else { String::new() };
+
+        let liked: i64 = self.conn.query_row(
+            &format!("SELECT COUNT(*) FROM liked_tracks l JOIN tracks t ON t.video_id = l.video_id {filter}"),
+            [],
+            |r| r.get(0),
+        )?;
+
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT pt.playlist_id, COUNT(*) FROM playlist_tracks pt
+             JOIN tracks t ON t.video_id = pt.video_id {filter} GROUP BY pt.playlist_id"
+        ))?;
+        let playlists = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as usize)))?
+            .collect::<Result<HashMap<_, _>, _>>()?;
+
+        Ok(Counts { liked: liked.max(0) as usize, playlists })
     }
 
     // ---- subscriptions --------------------------------------------------
@@ -275,15 +351,24 @@ impl Cache {
     /// Searches the cached library offline. Every whitespace-separated word
     /// must appear in the title or the artist (case-insensitive).
     pub fn search_tracks(&self, query: &str, limit: usize) -> Result<Vec<Track>, CacheError> {
+        self.search_tracks_filtered(query, limit, false)
+    }
+
+    /// Like [`Cache::search_tracks`], optionally hiding non-music videos.
+    pub fn search_tracks_filtered(&self, query: &str, limit: usize, music_only: bool) -> Result<Vec<Track>, CacheError> {
         let words: Vec<String> = query.split_whitespace().map(|w| format!("%{}%", escape_like(w))).collect();
         if words.is_empty() {
             return Ok(Vec::new());
         }
 
-        let filter = vec!["(title LIKE ? ESCAPE '\\' OR artist LIKE ? ESCAPE '\\')"; words.len()].join(" AND ");
+        let mut filter =
+            vec!["(t.title LIKE ? ESCAPE '\\' OR t.artist LIKE ? ESCAPE '\\')"; words.len()].join(" AND ");
+        if music_only {
+            filter = format!("{filter} AND {MUSIC_ONLY}");
+        }
         let sql = format!(
-            "SELECT video_id, title, artist, duration_ms, thumbnail_url, category_id
-             FROM tracks WHERE {filter} ORDER BY title COLLATE NOCASE LIMIT {}",
+            "SELECT t.video_id, t.title, t.artist, t.duration_ms, t.thumbnail_url, t.category_id
+             FROM tracks t WHERE {filter} ORDER BY t.title COLLATE NOCASE LIMIT {}",
             limit.min(i64::MAX as usize)
         );
         let mut stmt = self.conn.prepare(&sql)?;

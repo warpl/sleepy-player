@@ -15,8 +15,17 @@ fn new_cache() -> CacheHandle {
     CacheHandle::new(Cache::open_in_memory().unwrap())
 }
 
+fn token_with_scope(scope: &str) -> TokenSet {
+    TokenSet {
+        access_token: "tok".into(),
+        refresh_token: Some("refresh".into()),
+        expires_at: u64::MAX / 2,
+        scope: Some(scope.into()),
+    }
+}
+
 fn valid_token() -> TokenSet {
-    TokenSet { access_token: "tok".into(), refresh_token: Some("refresh".into()), expires_at: u64::MAX / 2, scope: None }
+    token_with_scope("https://www.googleapis.com/auth/youtube")
 }
 
 fn auth_with(api: &MockServer, token_server: &MockServer, stored: Option<TokenSet>) -> (Auth, Arc<MemoryStore>) {
@@ -61,7 +70,22 @@ fn library_handler() -> impl Fn(&Recorded) -> (u16, String) + Send + Sync + 'sta
             Some("LL") => (200, format!(r#"{{"items":[{}]}}"#, item("v3", "Liked Song"))),
             _ => (404, "{}".into()),
         },
-        "videos" => (200, r#"{"items":[]}"#.into()),
+        "videos" => {
+            // v2 ("Song Two") is not music; everything else is.
+            let ids = req.query("id").unwrap_or_default();
+            let items: Vec<String> = ids
+                .split(',')
+                .filter(|id| !id.is_empty())
+                .map(|id| {
+                    let category = if id == "v2" { "22" } else { "10" };
+                    format!(
+                        r#"{{"id":"{id}","snippet":{{"categoryId":"{category}"}},"contentDetails":{{"duration":"PT3M"}}}}"#
+                    )
+                })
+                .collect();
+            (200, format!(r#"{{"items":[{}]}}"#, items.join(",")))
+        }
+        "videos/rate" => (204, String::new()),
         "channels" => (200, r#"{"items":[{"contentDetails":{"relatedPlaylists":{"likes":"LL"}}}]}"#.into()),
         "subscriptions" => (200, r#"{"items":[{"snippet":{"title":"Artist","resourceId":{"channelId":"UC1"}}}]}"#.into()),
         _ => (404, "{}".into()),
@@ -115,13 +139,27 @@ async fn next_show(lib: &mut Library) -> (String, Vec<Track>) {
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    panic!("no ShowTracks event arrived");
+    panic!(
+        "no ShowTracks event arrived; auth={:?} sync={:?} can_like={} view={:?} message={:?}",
+        lib.auth_state(),
+        lib.sync_state(),
+        lib.can_like(),
+        lib.view(),
+        lib.message()
+    );
 }
 
 async fn synced_library() -> (Library, MockServer, MockServer, Arc<MemoryStore>, CacheHandle) {
-    let api = MockServer::start(library_handler()).await;
+    synced_with(library_handler(), valid_token()).await
+}
+
+async fn synced_with(
+    handler: impl Fn(&Recorded) -> (u16, String) + Send + Sync + 'static,
+    token: TokenSet,
+) -> (Library, MockServer, MockServer, Arc<MemoryStore>, CacheHandle) {
+    let api = MockServer::start(handler).await;
     let token_server = MockServer::start(idle_token_server()).await;
-    let (auth, store) = auth_with(&api, &token_server, Some(valid_token()));
+    let (auth, store) = auth_with(&api, &token_server, Some(token));
     let cache = new_cache();
     let mut lib = library(Some(auth), cache.clone());
     pump(&mut lib, fully_synced).await;
@@ -201,14 +239,14 @@ async fn opening_lists_emits_their_tracks() {
 
     lib.open_liked();
     let (title, tracks) = next_show(&mut lib).await;
-    assert_eq!(title, "Liked videos");
+    assert_eq!(title, "Liked songs");
     assert_eq!(tracks[0].title, "Liked Song");
     assert_eq!(*lib.view(), View::Liked);
 
     lib.search("song");
     let (title, tracks) = next_show(&mut lib).await;
     assert_eq!(title, "Library: \"song\"");
-    assert_eq!(tracks.len(), 3);
+    assert_eq!(tracks.len(), 2, "\"Song Two\" is not music");
     assert_eq!(*lib.view(), View::None);
 }
 
@@ -220,7 +258,7 @@ async fn library_search_works_while_signed_out() {
     offline.search("song");
     let (title, tracks) = next_show(&mut offline).await;
     assert_eq!(title, "Library: \"song\"");
-    assert_eq!(tracks.len(), 3);
+    assert_eq!(tracks.len(), 2);
 }
 
 #[tokio::test]
@@ -318,4 +356,149 @@ async fn cancelling_the_browser_sign_in_returns_quietly_to_signed_out() {
     lib.cancel_sign_in();
     pump(&mut lib, |l| l.auth_state() == AuthState::SignedOut && l.sign_in_url().is_none()).await;
     assert!(lib.message().is_none());
+}
+
+fn track(id: &str, title: &str) -> Track {
+    Track {
+        video_id: id.into(),
+        title: title.into(),
+        artist: "Artist".into(),
+        duration: None,
+        thumbnail_url: None,
+        category_id: None,
+    }
+}
+
+fn rate_requests(api: &MockServer) -> Vec<Recorded> {
+    api.requests().into_iter().filter(|r| endpoint(r) == "videos/rate").collect()
+}
+
+#[tokio::test]
+async fn music_only_hides_other_videos_until_switched_off() {
+    let (mut lib, ..) = synced_library().await;
+    assert!(lib.music_only());
+    assert_eq!(lib.snapshot().playlist_counts.get("PL2"), None, "PL2 holds only a non-music video");
+    assert_eq!(lib.snapshot().playlist_counts["PL1"], 1);
+
+    lib.open_playlist("PL2");
+    let (_, tracks) = next_show(&mut lib).await;
+    assert!(tracks.is_empty());
+
+    // Switching the filter refreshes the open list and the counts.
+    lib.set_music_only(false);
+    let (title, tracks) = next_show(&mut lib).await;
+    assert_eq!(title, "Two");
+    assert_eq!(tracks[0].title, "Song Two");
+    pump(&mut lib, |l| l.snapshot().playlist_counts.get("PL2") == Some(&1)).await;
+
+    lib.set_music_only(true);
+    let (_, tracks) = next_show(&mut lib).await;
+    assert!(tracks.is_empty());
+}
+
+#[tokio::test]
+async fn liking_updates_the_heart_at_once_and_is_saved_after_the_request() {
+    let (mut lib, api, _ts, _store, cache) = synced_library().await;
+    pump(&mut lib, |l| l.can_like()).await;
+    assert!(!lib.is_liked("v1"));
+
+    lib.set_liked(track("v1", "Song One"), true);
+    assert!(lib.is_liked("v1"), "optimistic update");
+    assert_eq!(lib.snapshot().liked_count, 2);
+
+    pump(&mut lib, |l| !rate_requests(&api).is_empty() && l.snapshot().liked_count == 2 && l.is_liked("v1")).await;
+    let req = &rate_requests(&api)[0];
+    assert_eq!(req.method, "POST");
+    assert_eq!(req.query("id").as_deref(), Some("v1"));
+    assert_eq!(req.query("rating").as_deref(), Some("like"));
+
+    let liked = cache.run(|c| c.liked()).await.unwrap();
+    assert_eq!(liked[0].video_id, "v1", "newest like first");
+    assert!(lib.message().is_none());
+}
+
+#[tokio::test]
+async fn liking_while_viewing_liked_songs_refreshes_the_list() {
+    // Bind the servers: a bare `..` would drop them and the like would find nothing to talk to.
+    let (mut lib, _api, _token_server, ..) = synced_library().await;
+    pump(&mut lib, |l| l.can_like()).await;
+    lib.open_liked();
+    let (_, tracks) = next_show(&mut lib).await;
+    assert_eq!(tracks.len(), 1);
+
+    lib.set_liked(track("v1", "Song One"), true);
+    let (_, tracks) = next_show(&mut lib).await;
+    assert_eq!(tracks.iter().map(|t| t.video_id.as_str()).collect::<Vec<_>>(), ["v1", "v3"]);
+}
+
+#[tokio::test]
+async fn unliking_removes_the_track_everywhere() {
+    let (mut lib, api, _ts, _store, cache) = synced_library().await;
+    pump(&mut lib, |l| l.can_like()).await;
+    assert!(lib.is_liked("v3"));
+
+    lib.set_liked(track("v3", "Liked Song"), false);
+    assert!(!lib.is_liked("v3"));
+    pump(&mut lib, |l| !rate_requests(&api).is_empty() && l.snapshot().liked_count == 0).await;
+
+    assert_eq!(rate_requests(&api)[0].query("rating").as_deref(), Some("none"));
+    assert!(cache.run(|c| c.liked()).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn liking_twice_in_a_row_sends_one_request() {
+    let (mut lib, api, ..) = synced_library().await;
+    pump(&mut lib, |l| l.can_like()).await;
+    lib.set_liked(track("v1", "Song One"), true);
+    lib.set_liked(track("v1", "Song One"), true);
+    pump(&mut lib, |_| !rate_requests(&api).is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(rate_requests(&api).len(), 1);
+}
+
+#[tokio::test]
+async fn a_read_only_sign_in_explains_instead_of_calling_the_api() {
+    let readonly = token_with_scope("https://www.googleapis.com/auth/youtube.readonly");
+    let (mut lib, api, ..) = synced_with(library_handler(), readonly).await;
+    // Let the permission check finish.
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    lib.poll();
+    assert!(!lib.can_like());
+
+    lib.set_liked(track("v1", "Song One"), true);
+    assert!(!lib.is_liked("v1"));
+    assert!(lib.message().unwrap().contains("extra permission"));
+    assert!(rate_requests(&api).is_empty());
+}
+
+#[tokio::test]
+async fn a_rejected_like_puts_the_heart_back_and_says_why() {
+    let base = library_handler();
+    let handler = move |req: &Recorded| {
+        if endpoint(req) == "videos/rate" {
+            (
+                403,
+                r#"{"error":{"code":403,"message":"nope","errors":[{"reason":"insufficientPermissions"}]}}"#.to_owned(),
+            )
+        } else {
+            base(req)
+        }
+    };
+    let (mut lib, _api, _token_server, ..) = synced_with(handler, valid_token()).await;
+    pump(&mut lib, |l| l.can_like()).await;
+
+    lib.set_liked(track("v1", "Song One"), true);
+    assert!(lib.is_liked("v1"));
+    pump(&mut lib, |l| !l.is_liked("v1") && l.message().is_some()).await;
+    assert_eq!(lib.snapshot().liked_count, 1);
+    let message = lib.message().unwrap().to_owned();
+    assert!(message.contains("extra permission"), "unexpected message: {message}");
+}
+
+#[tokio::test]
+async fn liking_requires_being_signed_in() {
+    let mut lib = library(None, new_cache());
+    lib.set_liked(track("v1", "Song One"), true);
+    assert!(lib.message().unwrap().contains("Sign in"));
+    assert!(!lib.is_liked("v1"));
 }

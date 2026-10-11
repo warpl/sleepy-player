@@ -11,6 +11,7 @@
 //!   sync is older than [`STALE_AFTER_SECS`], to spare the daily API quota.
 //! - Signing out revokes the grant and wipes the cached library.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,7 +20,7 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::api::{ApiError, YtMusicClient};
+use crate::api::{ApiError, Rating, YtMusicClient};
 use crate::auth::{AuthError, OAuthClient, OAuthConfig, TokenManager, default_store};
 use crate::cache::{Cache, CacheError, CacheHandle, RESOURCE_PLAYLISTS, SyncError, SyncReport, sync_library};
 use crate::config::GoogleConfig;
@@ -80,7 +81,11 @@ pub enum View {
 pub struct Snapshot {
     pub playlists: Vec<Playlist>,
     pub subscriptions: Vec<Channel>,
+    /// Liked tracks, counted under the current music-only setting.
     pub liked_count: usize,
+    pub liked_ids: HashSet<String>,
+    /// Tracks per playlist id under the current music-only setting.
+    pub playlist_counts: HashMap<String, usize>,
     /// Unix seconds of the last successful playlist sync.
     pub last_synced: Option<u64>,
 }
@@ -103,6 +108,9 @@ enum Msg {
     Tracks { title: String, tracks: Vec<Track> },
     Notice(String),
     SignedOut,
+    CanLike(bool),
+    RateDone,
+    RateFailed { video_id: String, liked: bool, message: String, reauth: bool },
 }
 
 #[derive(Clone)]
@@ -129,6 +137,8 @@ pub struct Library {
 
     auth_state: AuthState,
     sync_state: SyncState,
+    music_only: bool,
+    can_like: bool,
     snapshot: Snapshot,
     sign_in_url: Option<String>,
     message: Option<String>,
@@ -153,6 +163,8 @@ impl Library {
             }),
             auth_state: AuthState::Unconfigured,
             sync_state: SyncState::Idle,
+            music_only: true,
+            can_like: false,
             snapshot: Snapshot::default(),
             sign_in_url: None,
             message: None,
@@ -186,6 +198,21 @@ impl Library {
         &self.snapshot
     }
 
+    /// Whether non-music videos are hidden (the default).
+    pub fn music_only(&self) -> bool {
+        self.music_only
+    }
+
+    /// Whether the saved sign-in is allowed to like songs. Sign-ins made
+    /// before the `youtube` scope was requested are read-only.
+    pub fn can_like(&self) -> bool {
+        self.can_like
+    }
+
+    pub fn is_liked(&self, video_id: &str) -> bool {
+        self.snapshot.liked_ids.contains(video_id)
+    }
+
     /// The consent URL while signing in, for users whose browser did not open.
     pub fn sign_in_url(&self) -> Option<&str> {
         self.sign_in_url.as_deref()
@@ -206,6 +233,7 @@ impl Library {
     pub fn configure(&mut self, auth: Option<Auth>) {
         self.message = None;
         self.sign_in_url = None;
+        self.can_like = false;
         match &auth {
             None => self.auth_state = AuthState::Unconfigured,
             Some(auth) => {
@@ -270,6 +298,7 @@ impl Library {
 
         self.auth_state = AuthState::SignedOut;
         self.sync_state = SyncState::Idle;
+        self.can_like = false;
         self.message = None;
         self.snapshot = Snapshot::default();
         self.view = View::None;
@@ -277,6 +306,7 @@ impl Library {
         let tokens = Arc::clone(&auth.tokens);
         let cache = self.cache.clone();
         let notifier = self.notifier.clone();
+        let music_only = self.music_only;
         self.rt.spawn(async move {
             // Let an in-flight sync finish first so it cannot write after the wipe.
             if let Some(task) = pending_sync {
@@ -289,7 +319,7 @@ impl Library {
                 notifier.send(Msg::Notice(format!("Could not clear the library cache: {e}")));
             }
             notifier.send(Msg::SignedOut);
-            if let Ok(snapshot) = load_snapshot(&cache).await {
+            if let Ok(snapshot) = load_snapshot(&cache, music_only).await {
                 notifier.send(Msg::Snapshot(snapshot));
             }
         });
@@ -302,7 +332,8 @@ impl Library {
 
     pub fn open_liked(&mut self) {
         self.view = View::Liked;
-        self.load_tracks("Liked videos".to_owned(), |c| c.liked());
+        let music_only = self.music_only;
+        self.load_tracks("Liked songs".to_owned(), move |c| c.liked_filtered(music_only));
     }
 
     pub fn open_playlist(&mut self, id: &str) {
@@ -314,7 +345,8 @@ impl Library {
             .map_or_else(|| id.to_owned(), |p| p.title.clone());
         self.view = View::Playlist(id.to_owned());
         let id = id.to_owned();
-        self.load_tracks(title, move |c| c.playlist_tracks(&id));
+        let music_only = self.music_only;
+        self.load_tracks(title, move |c| c.playlist_tracks_filtered(&id, music_only));
     }
 
     /// Searches the cached library; works offline and when signed out.
@@ -322,7 +354,69 @@ impl Library {
         let query = query.trim().to_owned();
         self.view = View::None;
         let title = format!("Library: \"{query}\"");
-        self.load_tracks(title, move |c| c.search_tracks(&query, SEARCH_LIMIT));
+        let music_only = self.music_only;
+        self.load_tracks(title, move |c| c.search_tracks_filtered(&query, SEARCH_LIMIT, music_only));
+    }
+
+    /// Shows or hides non-music videos, refreshing the counts and the open list.
+    pub fn set_music_only(&mut self, music_only: bool) {
+        if self.music_only == music_only {
+            return;
+        }
+        self.music_only = music_only;
+        self.reload_snapshot();
+        match self.view.clone() {
+            View::Liked => self.open_liked(),
+            View::Playlist(id) => self.open_playlist(&id),
+            View::None => {}
+        }
+    }
+
+    /// Likes or unlikes a track on YouTube. The heart updates at once; if the
+    /// request fails it is put back and a message explains why.
+    pub fn set_liked(&mut self, track: Track, liked: bool) {
+        if self.auth_state != AuthState::SignedIn {
+            self.message = Some("Sign in to like songs.".to_owned());
+            return;
+        }
+        if !self.can_like {
+            self.message = Some(NEEDS_WRITE_ACCESS.to_owned());
+            return;
+        }
+        let Some(client) = self.auth.as_ref().map(|auth| auth.client.clone()) else {
+            return;
+        };
+        if self.is_liked(&track.video_id) == liked {
+            return;
+        }
+        self.apply_liked_locally(&track.video_id, liked);
+        self.message = None;
+
+        let cache = self.cache.clone();
+        let notifier = self.notifier.clone();
+        self.rt.spawn(async move {
+            let rating = if liked { Rating::Like } else { Rating::None };
+            match client.rate(&track.video_id, rating).await {
+                Ok(()) => {
+                    let id = track.video_id.clone();
+                    let saved = if liked {
+                        cache.run(move |c| c.add_liked(&track)).await
+                    } else {
+                        cache.run(move |c| c.remove_liked(&id)).await
+                    };
+                    if let Err(e) = saved {
+                        notifier.send(Msg::Notice(format!("Liked, but the offline copy was not updated: {e}")));
+                    }
+                    notifier.send(Msg::RateDone);
+                }
+                Err(e) => notifier.send(Msg::RateFailed {
+                    video_id: track.video_id,
+                    liked,
+                    reauth: matches!(e, ApiError::Auth(_)),
+                    message: like_error_message(&e),
+                }),
+            }
+        });
     }
 
     // ---- event loop -----------------------------------------------------
@@ -336,6 +430,7 @@ impl Library {
                     if self.auth_state == AuthState::Checking {
                         self.auth_state = if signed_in { AuthState::SignedIn } else { AuthState::SignedOut };
                         if signed_in {
+                            self.check_can_like();
                             self.spawn_sync(true);
                         }
                     }
@@ -348,6 +443,7 @@ impl Library {
                         Ok(()) => {
                             self.auth_state = AuthState::SignedIn;
                             self.message = None;
+                            self.check_can_like();
                             self.spawn_sync(false);
                         }
                         Err(AuthError::Cancelled) => self.auth_state = AuthState::SignedOut,
@@ -383,6 +479,22 @@ impl Library {
                 Msg::Tracks { title, tracks } => events.push(LibraryEvent::ShowTracks { title, tracks }),
                 Msg::Notice(text) => self.message = Some(text),
                 Msg::SignedOut => events.push(LibraryEvent::Cleared),
+                Msg::CanLike(can_like) => self.can_like = can_like && self.auth_state == AuthState::SignedIn,
+                Msg::RateDone => {
+                    self.reload_snapshot();
+                    if self.view == View::Liked {
+                        self.open_liked();
+                    }
+                }
+                Msg::RateFailed { video_id, liked, message, reauth } => {
+                    // Put the heart back to what YouTube still has.
+                    self.apply_liked_locally(&video_id, !liked);
+                    self.message = Some(message);
+                    if reauth && self.auth_state == AuthState::SignedIn {
+                        self.auth_state = AuthState::SignedOut;
+                        self.can_like = false;
+                    }
+                }
             }
         }
         events
@@ -407,6 +519,7 @@ impl Library {
         let cache = self.cache.clone();
         let notifier = self.notifier.clone();
         let cancel = self.sync_cancel.clone();
+        let music_only = self.music_only;
         self.sync_task = Some(self.rt.spawn(async move {
             if only_if_stale {
                 let last = cache.run(|c| c.last_synced(RESOURCE_PLAYLISTS)).await.ok().flatten();
@@ -418,7 +531,7 @@ impl Library {
             let result = sync_library(&client, &cache, &cancel).await;
             notifier.send(Msg::SyncDone(result));
             // Refresh even after a partial failure: some data may have landed.
-            if let Ok(snapshot) = load_snapshot(&cache).await {
+            if let Ok(snapshot) = load_snapshot(&cache, music_only).await {
                 notifier.send(Msg::Snapshot(snapshot));
             }
         }));
@@ -427,12 +540,34 @@ impl Library {
     fn reload_snapshot(&self) {
         let cache = self.cache.clone();
         let notifier = self.notifier.clone();
+        let music_only = self.music_only;
         self.rt.spawn(async move {
-            match load_snapshot(&cache).await {
+            match load_snapshot(&cache, music_only).await {
                 Ok(snapshot) => notifier.send(Msg::Snapshot(snapshot)),
                 Err(e) => notifier.send(Msg::Notice(format!("Could not read the library cache: {e}"))),
             }
         });
+    }
+
+    fn check_can_like(&self) {
+        let Some(auth) = &self.auth else {
+            return;
+        };
+        let tokens = Arc::clone(&auth.tokens);
+        let notifier = self.notifier.clone();
+        self.rt.spawn(async move {
+            notifier.send(Msg::CanLike(tokens.can_rate().await));
+        });
+    }
+
+    fn apply_liked_locally(&mut self, video_id: &str, liked: bool) {
+        if liked {
+            if self.snapshot.liked_ids.insert(video_id.to_owned()) {
+                self.snapshot.liked_count += 1;
+            }
+        } else if self.snapshot.liked_ids.remove(video_id) {
+            self.snapshot.liked_count = self.snapshot.liked_count.saturating_sub(1);
+        }
     }
 
     fn load_tracks<F>(&self, title: String, query: F)
@@ -450,17 +585,31 @@ impl Library {
     }
 }
 
-async fn load_snapshot(cache: &CacheHandle) -> Result<Snapshot, CacheError> {
+async fn load_snapshot(cache: &CacheHandle, music_only: bool) -> Result<Snapshot, CacheError> {
     cache
-        .run(|c| {
+        .run(move |c| {
+            let counts = c.counts(music_only)?;
             Ok(Snapshot {
                 playlists: c.playlists()?,
                 subscriptions: c.subscriptions()?,
-                liked_count: c.liked_count()?,
+                liked_count: counts.liked,
+                liked_ids: c.liked_ids()?,
+                playlist_counts: counts.playlists,
                 last_synced: c.last_synced(RESOURCE_PLAYLISTS)?,
             })
         })
         .await
+}
+
+const NEEDS_WRITE_ACCESS: &str = "Liking needs an extra permission. Sign out and sign in again to grant it.";
+
+fn like_error_message(error: &ApiError) -> String {
+    match error {
+        ApiError::Forbidden(reason) if reason.contains("insufficientPermissions") => NEEDS_WRITE_ACCESS.to_owned(),
+        ApiError::QuotaExceeded => "YouTube's daily quota is used up; try again tomorrow.".to_owned(),
+        ApiError::Auth(_) => "Your Google sign-in expired. Please sign in again.".to_owned(),
+        other => format!("Could not update the like: {other}"),
+    }
 }
 
 pub fn now_unix() -> u64 {

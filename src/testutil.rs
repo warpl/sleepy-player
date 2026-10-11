@@ -10,6 +10,7 @@ use tokio::task::JoinHandle;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Recorded {
+    pub method: String,
     /// Path including the query string.
     pub path: String,
     pub headers: Vec<(String, String)>,
@@ -40,6 +41,16 @@ impl MockServer {
     where
         F: Fn(&Recorded) -> (u16, String) + Send + Sync + 'static,
     {
+        Self::start_dropping(0, handler).await
+    }
+
+    /// Like [`MockServer::start`], but closes the first `drops` connections
+    /// without answering, as a server closing a stale keep-alive would.
+    pub async fn start_dropping<F>(drops: usize, handler: F) -> Self
+    where
+        F: Fn(&Recorded) -> (u16, String) + Send + Sync + 'static,
+    {
+        let remaining = Arc::new(std::sync::atomic::AtomicUsize::new(drops));
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind mock server");
         let base = format!("http://{}", listener.local_addr().expect("local addr"));
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -51,6 +62,13 @@ impl MockServer {
                 let Ok((mut stream, _)) = listener.accept().await else {
                     return;
                 };
+                let should_drop = remaining
+                    .fetch_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, |n| n.checked_sub(1))
+                    .is_ok();
+                if should_drop {
+                    drop(stream);
+                    continue;
+                }
                 let log = Arc::clone(&log);
                 let handler = Arc::clone(&handler);
                 tokio::spawn(async move {
@@ -102,7 +120,7 @@ async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<Recorded> {
     let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
     let mut lines = head.lines();
     let mut request_line = lines.next()?.split_whitespace();
-    request_line.next()?; // method, unused by the tests
+    let method = request_line.next()?.to_owned();
     let path = request_line.next()?.to_owned();
     let headers: Vec<(String, String)> = lines
         .filter_map(|l| l.split_once(':'))
@@ -123,5 +141,5 @@ async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<Recorded> {
     }
     let body = String::from_utf8_lossy(&buf[head_end..]).into_owned();
 
-    Some(Recorded { path, headers, body })
+    Some(Recorded { method, path, headers, body })
 }
