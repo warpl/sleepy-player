@@ -16,8 +16,8 @@ fn embed_icon() {
     }
     let mut resource = winresource::WindowsResource::new();
     resource.set_icon("assets/icon.ico");
-    resource.set("ProductName", "YT Music");
-    resource.set("FileDescription", "YT Music");
+    resource.set("ProductName", "Sleepy Player");
+    resource.set("FileDescription", "Sleepy Player");
     // The icon is cosmetic: a missing resource compiler must not break the build.
     if let Err(error) = resource.compile() {
         println!("cargo:warning=could not embed the app icon in the .exe: {error}");

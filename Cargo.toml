@@ -9,7 +9,7 @@ name = "ytmusic_core"
 path = "src/lib.rs"
 
 [[bin]]
-name = "ytmusic"
+name = "sleepy-player"
 path = "src/main.rs"
 
 [dependencies]

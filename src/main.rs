@@ -27,7 +27,8 @@ use eframe::egui;
 
 /// The window icon. 128 px, not 256: X11 drops larger icons silently. The Windows
 /// executable's own icon (`assets/icon.ico`, up to 256 px) is embedded by `build.rs`.
-const ICON_PNG: &[u8] = include_bytes!("../assets/icon-128.png");
+/// The logo, also drawn in the top bar.
+pub const ICON_PNG: &[u8] = include_bytes!("../assets/icon-128.png");
 
 fn app_icon() -> Option<egui::IconData> {
     let image = image::load_from_memory(ICON_PNG).ok()?.into_rgba8();
@@ -60,7 +61,8 @@ fn main() -> eframe::Result {
     install_crash_log();
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("YT Music")
+        .with_title("Sleepy Player")
+        .with_app_id("sleepy-player")
         .with_inner_size([1240.0, 780.0])
         .with_min_inner_size([1000.0, 600.0]);
     if let Some(icon) = app_icon() {
@@ -69,7 +71,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions { viewport, ..Default::default() };
 
     eframe::run_native(
-        "YT Music",
+        "Sleepy Player",
         options,
         Box::new(|cc| {
             Ok(Box::new(app::App::new(cc.egui_ctx.clone())))

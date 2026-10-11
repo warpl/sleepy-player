@@ -1,4 +1,4 @@
-# YT Music
+# Sleepy Player
 
 A small, fast desktop YouTube music player written in Rust. The UI is
 [egui](https://github.com/emilk/egui) (eframe), playback is local via
@@ -35,6 +35,10 @@ so no ffmpeg is needed for playback. **Watching video needs `ffmpeg` on your `PA
 ```sh
 cargo run --release
 ```
+
+The program is `sleepy-player` (`sleepy-player.exe` on Windows). The folders it keeps your
+sign-in, library cache, settings and themes in are still named `ytmusic`, so nothing is lost
+by the rename.
 
 ## Notes
 
@@ -143,13 +147,13 @@ set `YTMUSIC_THUMBNAIL_BASE` to use another host, for example behind a proxy.
 
 ## Windows: no console window, and the app icon
 
-- A **release** build on Windows is a GUI program: double-click `target\release\ytmusic.exe`
+- A **release** build on Windows is a GUI program: double-click `target\release\sleepy-player.exe`
   (or a shortcut to it) and no terminal opens, and `yt-dlp` runs without flashing windows.
   `cargo run --release` is started from a terminal, so that terminal stays open; debug
   builds (`cargo run`) keep the console for log output.
 - With no console, a crash would be invisible, so panics are also appended to
   `crash.log` in the cache directory (`%LOCALAPPDATA%\ytmusic\crash.log` on Windows).
-- The icon is drawn by `assets/make_icon.py` (needs Pillow). Run `python3 assets/make_icon.py`
+- The logo (a sleeping crescent moon cradling a play button) is drawn by `assets/make_icon.py` (needs Pillow). Run `python3 assets/make_icon.py`
   after editing it. The 128 px PNG is the window icon (X11 silently drops 256 px icons);
   `assets/icon.ico` (16 to 256 px) is embedded in the `.exe` by `build.rs` using the
   `winresource` crate, which needs the Windows SDK resource compiler (`rc.exe`, installed with

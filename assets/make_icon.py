@@ -1,30 +1,33 @@
-"""Draws the app icon: a white music note on a red badge, on a dark rounded square.
+"""Draws the Sleepy Player logo: a sleeping crescent moon cradling a play button,
+on a night-sky rounded square.
 
     python3 assets/make_icon.py
 
-Writes assets/icon-128.png (embedded in the program for the window icon),
-assets/icon-512.png (a master copy) and assets/icon.ico (embedded in the Windows
-executable). Needs Pillow.
+Writes assets/icon-128.png (embedded in the program for the window icon and the
+top bar), assets/icon-512.png (a master copy) and assets/icon.ico (embedded in
+the Windows executable). Needs Pillow.
 
 The window icon is 128 px on purpose: on X11 a 256 px icon exceeds the protocol's
 request size and winit drops it silently, leaving the window without an icon.
 """
+import math
 import os
-from PIL import Image, ImageChops, ImageDraw
+
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 S = 2048  # draw large, then scale down for smooth edges
+K = S / 1000.0  # the design is laid out on a 1000 x 1000 grid
 OUT = os.path.dirname(os.path.abspath(__file__))
 
 
-def vertical_gradient(size, top, bottom):
-    img = Image.new("RGB", size)
-    px = img.load()
+def fast_gradient(size, top, bottom):
+    """Top-to-bottom gradient built from a 1-pixel-wide strip, much faster."""
+    strip = Image.new("RGB", (1, size[1]))
+    px = strip.load()
     for y in range(size[1]):
-        t = y / (size[1] - 1)
-        color = tuple(round(top[i] + (bottom[i] - top[i]) * t) for i in range(3))
-        for x in range(size[0]):
-            px[x, y] = color
-    return img
+        t = y / max(size[1] - 1, 1)
+        px[0, y] = tuple(round(top[i] + (bottom[i] - top[i]) * t) for i in range(3))
+    return strip.resize(size)
 
 
 def rounded_mask(size, radius):
@@ -33,55 +36,111 @@ def rounded_mask(size, radius):
     return mask
 
 
+def circle_mask(cx, cy, r):
+    mask = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(mask).ellipse([(cx - r) * K, (cy - r) * K, (cx + r) * K, (cy + r) * K], fill=255)
+    return mask
+
+
+def rounded_polygon_mask(points, radius):
+    """A polygon with softened corners, by blurring and re-thresholding."""
+    mask = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(mask).polygon([(x * K, y * K) for x, y in points], fill=255)
+    # Shrink, blur, then threshold: sharp corners become arcs.
+    r = radius * K
+    mask = mask.filter(ImageFilter.MinFilter(2 * int(r / 2) + 1))
+    mask = mask.filter(ImageFilter.GaussianBlur(r * 0.5))
+    mask = mask.point(lambda v: 255 if v > 128 else 0)
+    mask = mask.filter(ImageFilter.MaxFilter(2 * int(r / 2) + 1))
+    return mask.filter(ImageFilter.GaussianBlur(1.2))
+
+
+def paint(canvas, mask, fill):
+    canvas.paste(fill, (0, 0), mask)
+
+
+def sparkle(canvas, cx, cy, r, color):
+    """A four-pointed star."""
+    pts = []
+    for i in range(8):
+        a = math.pi / 4 * i - math.pi / 2
+        rad = r if i % 2 == 0 else r * 0.26
+        pts.append(((cx + rad * math.cos(a)) * K, (cy + rad * math.sin(a)) * K))
+    mask = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(mask).polygon(pts, fill=255)
+    paint(canvas, mask.filter(ImageFilter.GaussianBlur(1.5)), Image.new("RGBA", (S, S), color))
+
+
 def draw():
-    # Background: dark rounded square with a faint warm top.
     canvas = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    background = vertical_gradient((S, S), (0x34, 0x14, 0x1e), (0x13, 0x13, 0x17)).convert("RGBA")
-    canvas.paste(background, (0, 0), rounded_mask((S, S), int(S * 0.22)))
 
-    # Badge: red-pink gradient disc.
-    d = int(S * 0.70)
-    badge = vertical_gradient((d, d), (0xff, 0x62, 0x78), (0xff, 0x2a, 0x4a)).convert("RGBA")
-    disc = Image.new("L", (d, d), 0)
-    ImageDraw.Draw(disc).ellipse([0, 0, d - 1, d - 1], fill=255)
-    canvas.paste(badge, ((S - d) // 2, (S - d) // 2 - int(S * 0.005)), disc)
+    # Night sky: deep indigo at the top, a warmer violet toward the bottom.
+    sky = fast_gradient((S, S), (0x1d, 0x1a, 0x45), (0x3b, 0x1f, 0x55)).convert("RGBA")
+    canvas.paste(sky, (0, 0), rounded_mask((S, S), int(S * 0.225)))
 
-    # Note, in a 1000x1000 design space centered on the badge.
-    note = Image.new("L", (S, S), 0)
-    nd = ImageDraw.Draw(note)
-    k = S / 1000.0
+    # A soft glow behind the moon.
+    glow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(glow).ellipse([200 * K, 200 * K, 800 * K, 800 * K], fill=(255, 120, 150, 70))
+    glow = glow.filter(ImageFilter.GaussianBlur(110 * K / 2))
+    canvas = Image.alpha_composite(canvas, glow)
+    # Keep everything inside the rounded square.
+    clip = rounded_mask((S, S), int(S * 0.225))
+    canvas.putalpha(ImageChops.multiply(canvas.getchannel("A"), clip))
 
-    def pt(x, y):
-        return (x * k, y * k)
+    # The crescent: a big disc with a smaller disc taken out of its upper right.
+    moon = ImageChops.subtract(circle_mask(450, 530, 318), circle_mask(600, 420, 262))
+    moon_fill = fast_gradient((S, S), (0xff, 0xf1, 0xdc), (0xff, 0xb7, 0xc6)).convert("RGBA")
+    # A faint lit rim along the outer edge.
+    paint(canvas, moon, moon_fill)
 
-    # Stem and a curved flag (two cubic curves enclosing a tapering crescent).
-    nd.rectangle([pt(535, 300), pt(580, 640)], fill=255)
+    # A closed, sleeping eye and a small smile on the crescent's fat part.
+    face = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    fd = ImageDraw.Draw(face)
+    ink = (0x5a, 0x2a, 0x4e, 255)
+    w = int(15 * K)
+    # Eye: a downward arc (a closed lid), lashes curving down.
+    ex, ey, er = 292, 585, 52
+    fd.arc([(ex - er) * K, (ey - er * 0.55) * K, (ex + er) * K, (ey + er * 0.55) * K], 15, 165, fill=ink, width=w)
+    for cap in (15, 165):
+        a = math.radians(cap)
+        cx = (ex + er * math.cos(a)) * K
+        cy = (ey + er * 0.55 * math.sin(a)) * K
+        fd.ellipse([cx - w / 2, cy - w / 2, cx + w / 2, cy + w / 2], fill=ink)
+    face = face.filter(ImageFilter.GaussianBlur(1.0))
+    # Only keep the face where the moon is.
+    face.putalpha(ImageChops.multiply(face.getchannel("A"), moon))
+    canvas = Image.alpha_composite(canvas, face)
 
-    def bezier(p0, p1, p2, p3, steps=48):
-        pts = []
-        for i in range(steps + 1):
-            t = i / steps
-            u = 1 - t
-            pts.append((
-                u**3 * p0[0] + 3 * u**2 * t * p1[0] + 3 * u * t**2 * p2[0] + t**3 * p3[0],
-                u**3 * p0[1] + 3 * u**2 * t * p1[1] + 3 * u * t**2 * p2[1] + t**3 * p3[1],
-            ))
-        return pts
+    # The play button, tucked into the moon's cradle.
+    cx, cy, h = 592, 442, 134
+    tri = [(cx - h * 0.72, cy - h), (cx - h * 0.72, cy + h), (cx + h * 1.05, cy)]
+    play = rounded_polygon_mask(tri, 30)
+    play_fill = fast_gradient((S, S), (0xff, 0x7a, 0x8e), (0xff, 0x2a, 0x4a)).convert("RGBA")
+    # A soft shadow so it lifts off the sky.
+    shadow = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    shadow.paste((20, 5, 40, 120), (int(6 * K), int(10 * K)), play)
+    shadow = shadow.filter(ImageFilter.GaussianBlur(12 * K / 2))
+    canvas = Image.alpha_composite(canvas, shadow)
+    paint(canvas, play, play_fill)
 
-    outer = bezier((535, 300), (650, 320), (760, 420), (705, 575))
-    inner = bezier((705, 575), (700, 480), (630, 430), (535, 425))
-    nd.polygon([pt(x, y) for x, y in outer + inner], fill=255)
+    # Stars, and a drifting "z" for the sleepy part.
+    sparkle(canvas, 760, 235, 46, (255, 241, 220, 255))
+    sparkle(canvas, 830, 340, 24, (255, 215, 225, 230))
+    sparkle(canvas, 215, 250, 28, (255, 215, 225, 200))
 
-    # Head: a tilted ellipse.
-    head = Image.new("L", (S, S), 0)
-    hd = ImageDraw.Draw(head)
-    cx, cy, rx, ry = 468, 660, 118, 86
-    hd.ellipse([pt(cx - rx, cy - ry), pt(cx + rx, cy + ry)], fill=255)
-    head = head.rotate(22, center=pt(cx, cy), resample=Image.BICUBIC)
-    note = ImageChops.lighter(note, head)
+    z = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    zd = ImageDraw.Draw(z)
+    zc = (255, 236, 214, 255)
+    zw = int(17 * K)
+    for (x, y, s) in [(690, 130, 46)]:
+        pts = [(x - s, y - s * 0.8), (x + s, y - s * 0.8), (x - s, y + s * 0.8), (x + s, y + s * 0.8)]
+        pts = [(px * K, py * K) for px, py in pts]
+        zd.line(pts, fill=zc, width=zw, joint="curve")
+        for px, py in (pts[0], pts[-1]):
+            zd.ellipse([px - zw / 2, py - zw / 2, px + zw / 2, py + zw / 2], fill=zc)
+    z = z.filter(ImageFilter.GaussianBlur(1.0))
+    canvas = Image.alpha_composite(canvas, z)
 
-    white = Image.new("RGBA", (S, S), (255, 255, 255, 255))
-    canvas.paste(white, (0, 0), note)
     return canvas
 
 

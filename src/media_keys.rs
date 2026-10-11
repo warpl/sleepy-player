@@ -102,7 +102,7 @@ impl MediaKeys {
     /// `hwnd` is the window handle, which Windows needs and other systems ignore.
     pub fn new(ctx: egui::Context, hwnd: Option<*mut std::ffi::c_void>) -> Self {
         let (tx, rx) = mpsc::channel();
-        let config = PlatformConfig { display_name: "YT Music", dbus_name: "ytmusic", hwnd };
+        let config = PlatformConfig { display_name: "Sleepy Player", dbus_name: "sleepy_player", hwnd };
         let mut error = None;
         let controls = MediaControls::new(config)
             .and_then(|mut controls| {

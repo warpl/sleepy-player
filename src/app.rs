@@ -125,6 +125,8 @@ pub struct App {
     media: Option<MediaKeys>,
     /// The volume to return to when un-muting.
     muted_volume: Option<f32>,
+    /// The app logo, shown in the top bar.
+    logo: egui::TextureHandle,
     ctx: egui::Context,
     last_library_message: Option<String>,
     /// Bumped whenever the song list is replaced, to replay the entrance animation.
@@ -199,6 +201,7 @@ impl App {
             video: VideoPlayer::new(app_ctx.clone()),
             media: None,
             muted_volume: None,
+            logo: load_logo(&app_ctx),
             ctx: app_ctx,
             last_library_message: None,
             list_epoch: 0,
@@ -720,8 +723,8 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
-            ui.label(RichText::new("♪").size(24.0).strong().color(theme::accent()));
-            ui.label(RichText::new("YT Music").size(18.0).strong());
+            ui.add(egui::Image::new(&self.logo).fit_to_exact_size(vec2(34.0, 34.0)));
+            ui.label(RichText::new("Sleepy Player").size(18.0).strong());
             ui.add_space(20.0);
 
             egui::ComboBox::from_id_salt("search_source")
@@ -1399,6 +1402,16 @@ fn window_handle(frame: &eframe::Frame) -> Option<*mut std::ffi::c_void> {
 #[cfg(not(windows))]
 fn window_handle(_frame: &eframe::Frame) -> Option<*mut std::ffi::c_void> {
     None
+}
+
+/// The logo as a texture, shrunk to twice its on-screen size so it stays crisp.
+fn load_logo(ctx: &egui::Context) -> egui::TextureHandle {
+    let image = image::load_from_memory(crate::ICON_PNG)
+        .map(|img| img.resize(72, 72, image::imageops::FilterType::Lanczos3).into_rgba8())
+        .unwrap_or_else(|_| image::RgbaImage::new(1, 1));
+    let size = [image.width() as usize, image.height() as usize];
+    let pixels = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+    ctx.load_texture("logo", pixels, egui::TextureOptions::LINEAR)
 }
 
 fn search_box_id() -> egui::Id {

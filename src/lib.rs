@@ -1,4 +1,4 @@
-//! Account, library, cache and playback-queue logic for the YT Music client.
+//! Account, library, cache and playback-queue logic for the Sleepy Player client.
 //!
 //! The desktop UI (`main.rs`) is a thin consumer of this crate. Everything
 //! here is UI-agnostic and talks to Google only through documented, public
