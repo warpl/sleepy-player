@@ -29,7 +29,14 @@ src/
     worker.rs       the worker loop
   main.rs, app.rs, audio.rs, ytdlp.rs    egui + yt-dlp player; app.rs hosts the library
   library_ui.rs     the Library sidebar (draws Library state, forwards clicks)
-  theme.rs          palette and global egui styling
+  theme.rs          palettes, custom themes (JSON), cross-fade, global egui styling
+  theme_ui.rs       the Themes window
+  settings.rs       settings.json: theme, animations, video quality, layouts (debounced save)
+  anim.rs, fx.rs, toast.rs   motion helpers, particle effects, notifications
+  layout.rs         panel layout model and geometry (pure, unit tested)
+  app/dock.rs       dock host: docked/floating panels, drag state machine, layout menu
+  app/queue_ops.rs  inserting and reordering the queue
+  video.rs          ffmpeg decoder thread, frame pacing, VideoPlayer state machine
   widgets.rs        shape-drawn icons, song/queue rows, nav items, toggle switch
   thumbs.rs         album-art downloader: fetch, center-crop, cache as textures
 examples/login_sync.rs                   sign in, sync, print the cache
@@ -131,6 +138,26 @@ with round joints because egui's path stroke spikes at sharp corners. Song lists
 virtualized, so playlists with thousands of tracks stay smooth. Album art is fetched in
 the background (at most six downloads at once), center-cropped to a square and cached
 as textures; the cache is cleared when it passes 500 entries.
+
+### Layout engine
+
+`layout.rs` is pure data and geometry: each `PanelId` has a `PanelState` (dock side, floating,
+visible, size, float rectangle), `Layout::sanitize` repairs anything read from disk, and
+`dock_zone_at` / `clamp_float` / `resize` are plain functions with tests. `app/dock.rs` draws
+it. Dragging is driven by the global pointer state rather than one widget, so a panel can leave
+its dock and carry on as a floating window in the same gesture. egui remembers panel sizes by
+id, so ids include a `generation` counter that is bumped when the layout is replaced from
+outside (presets, reset); otherwise egui would keep the old sizes.
+
+### Video
+
+`VideoPlayer` is told each frame which song is wanted (only when the window is open) and the
+audio position. It looks up the available heights (`yt-dlp -J`), downloads one picture-only
+stream, and runs `ffmpeg -ss <pos> ... -f rawvideo -pix_fmt rgba -` on a worker thread that
+feeds a small bounded channel, so decoding pauses when the buffer is full. The UI thread takes
+the newest frame whose timestamp is not later than the audio clock and skips late ones. A seek or
+track load restarts the decoder at the new position; changing quality keeps the old picture up
+until the first new frame arrives.
 
 ## Cache
 

@@ -2,7 +2,7 @@
 //! docking and resizing them. Nothing here draws anything, so all of it is
 //! unit tested.
 //!
-//! There are four panels. Each is either docked to a side of the window (or
+//! There are five panels. Each is either docked to a side of the window (or
 //! the center), or floating as a free window. Docked panels on the same side
 //! sit next to each other in `order`, the first being outermost.
 
@@ -22,10 +22,11 @@ pub enum PanelId {
     Songs,
     Queue,
     Player,
+    Video,
 }
 
 impl PanelId {
-    pub const ALL: [PanelId; 4] = [PanelId::Library, PanelId::Songs, PanelId::Queue, PanelId::Player];
+    pub const ALL: [PanelId; 5] = [PanelId::Library, PanelId::Songs, PanelId::Queue, PanelId::Player, PanelId::Video];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -33,6 +34,7 @@ impl PanelId {
             Self::Songs => "Songs",
             Self::Queue => "Up next",
             Self::Player => "Player",
+            Self::Video => "Video",
         }
     }
 }
@@ -128,6 +130,12 @@ impl Layout {
         panels.insert(PanelId::Songs, state(Dock::Center, 0.0, frame(340.0, 90.0, 560.0, 520.0)));
         panels.insert(PanelId::Queue, state(Dock::Right, 312.0, frame(920.0, 90.0, 300.0, 520.0)));
         panels.insert(PanelId::Player, state(Dock::Bottom, 96.0, frame(300.0, 560.0, 640.0, 150.0)));
+        // The video starts hidden, as a window; turn it on from the Layout
+        // menu or the Video button.
+        let mut video = state(Dock::Right, 312.0, frame(760.0, 360.0, 460.0, 300.0));
+        video.floating = true;
+        video.visible = false;
+        panels.insert(PanelId::Video, video);
         Self { panels, order: PanelId::ALL.to_vec(), locked: false }
     }
 
@@ -429,7 +437,7 @@ mod tests {
         for (name, preset) in Layout::presets() {
             let mut fixed = preset.clone();
             fixed.sanitize(SCREEN);
-            assert_eq!(fixed.panels.len(), 4, "{name}");
+            assert_eq!(fixed.panels.len(), PanelId::ALL.len(), "{name}");
             assert!(fixed.docked_on(Dock::Center).len() <= 1, "{name}: one center panel at most");
             assert_eq!(fixed, preset, "{name}: a preset needs no repairs");
         }
@@ -483,7 +491,7 @@ mod tests {
         assert_eq!(l.docked_any(Dock::Right), [PanelId::Queue]);
         l.float(PanelId::Library, Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 300.0)));
         l.panel_mut(PanelId::Library).visible = false;
-        assert_eq!(l.floating_any(), [PanelId::Library]);
+        assert_eq!(l.floating_any(), [PanelId::Video, PanelId::Library], "the hidden video window counts too");
         assert!(l.floating().is_empty());
     }
 
@@ -518,7 +526,7 @@ mod tests {
 
         l.sanitize(SCREEN);
 
-        assert_eq!(l.panels.len(), 4);
+        assert_eq!(l.panels.len(), PanelId::ALL.len());
         let mut order = l.order.clone();
         order.sort();
         assert_eq!(order, PanelId::ALL, "each panel exactly once");
@@ -611,5 +619,19 @@ mod tests {
         let from_left = resize(r, Edges::new(true, false, false, false), vec2(9999.0, 0.0));
         assert_eq!(from_left.width(), MIN_FLOAT.x);
         assert_eq!(from_left.max.x, r.max.x, "the right edge stays put");
+    }
+
+    #[test]
+    fn the_video_window_starts_hidden_in_every_preset_and_in_older_layouts() {
+        for (name, layout) in Layout::presets() {
+            let v = layout.panel(PanelId::Video);
+            assert!(!v.visible && v.floating, "{name}");
+        }
+        let mut old = Layout::classic();
+        old.panels.remove(&PanelId::Video);
+        old.order.retain(|id| *id != PanelId::Video);
+        old.sanitize(vec2(1200.0, 800.0));
+        assert!(!old.panel(PanelId::Video).visible);
+        assert!(old.order.contains(&PanelId::Video));
     }
 }

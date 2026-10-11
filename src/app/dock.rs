@@ -59,6 +59,7 @@ fn panel_margin(id: PanelId) -> Margin {
         PanelId::Songs => Margin::symmetric(24, 18),
         PanelId::Player => Margin::symmetric(16, 10),
         PanelId::Library | PanelId::Queue => Margin::same(14),
+        PanelId::Video => Margin::same(10),
     }
 }
 

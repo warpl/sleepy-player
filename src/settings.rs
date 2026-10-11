@@ -20,6 +20,8 @@ pub struct Settings {
     pub animations: bool,
     /// Tint the background with the color of the current song's cover.
     pub ambient_glow: bool,
+    /// Tallest video picture to fetch, in pixels; 0 picks automatically.
+    pub video_quality: u32,
     /// Where each panel lives.
     pub layout: Layout,
     /// Layouts the user saved by name.
@@ -32,6 +34,7 @@ impl Default for Settings {
             theme: "midnight".to_owned(),
             animations: true,
             ambient_glow: true,
+            video_quality: 0,
             layout: Layout::classic(),
             saved_layouts: Vec::new(),
         }
@@ -114,6 +117,7 @@ mod tests {
             theme: "ocean".into(),
             animations: false,
             ambient_glow: false,
+            video_quality: 480,
             layout: Layout::mirrored(),
             saved_layouts: vec![NamedLayout { name: "Mine".into(), layout: Layout::focus() }],
         };

@@ -11,7 +11,11 @@ through [yt-dlp](https://github.com/yt-dlp/yt-dlp).
 - Play a result (queues the whole result list from that point) or add it to the queue
 - Play/pause, previous/next, seek, volume, a queue panel, album art
 - Library sidebar with your playlists and liked songs, a **Music only** filter, and a ♥ to like songs
-- Space toggles play/pause (when the search box is not focused)
+- **Video:** watch a song's video in its own window and pick the picture quality
+- **Customizable layout:** dock, float, resize, hide and save panels (see [Layout](#layout))
+- **Themes** and lots of small animations (see [Themes](#themes))
+- Drag songs onto *Up next* to queue them; drag queue rows to reorder
+- Keyboard shortcuts (press **F1** in the app)
 - The next track is downloaded in the background while the current one plays
 - Downloaded audio is cached, so replaying a track starts instantly
 
@@ -22,7 +26,8 @@ through [yt-dlp](https://github.com/yt-dlp/yt-dlp).
 - Linux only: ALSA development headers (`sudo apt install libasound2-dev`)
 
 Audio is requested in AAC/m4a (YouTube's 128 kbps stream) with mp3 as a fallback,
-so no ffmpeg is needed for playback.
+so no ffmpeg is needed for playback. **Watching video needs `ffmpeg` on your `PATH`**
+(or set `FFMPEG`); nothing else does.
 
 ## Build and run
 
@@ -149,6 +154,37 @@ set `YTMUSIC_THUMBNAIL_BASE` to use another host, for example behind a proxy.
   `winresource` crate, which needs the Windows SDK resource compiler (`rc.exe`, installed with
   the MSVC build tools). If it is missing the build still succeeds and warns, and only the
   `.exe` file's own icon is missing.
+
+## Layout
+
+The window is made of five panels: **Library**, **Songs**, **Up next**, **Player** and **Video**.
+Hover the top edge of any panel to reveal its handle:
+
+- **Drag the handle** to carry the panel. Drop it on an edge zone (left, right, top, bottom or
+  center) to dock it there, or anywhere else to leave it floating as a window.
+- **Floating windows** can be dragged by their title bar and resized from any edge or corner.
+  Double-click a handle to switch between docked and floating.
+- The **⋯** menu on the handle docks the panel to a chosen side, floats it, or hides it.
+- The **Layout** button in the top bar shows and hides panels, applies a preset (Classic, Focus,
+  Mirrored, Floating), saves your arrangement under a name, locks the layout so nothing is moved
+  by accident, or resets it.
+
+Docked side panels can be resized by dragging their inner edge. The arrangement is saved in
+`settings.json`, so it is there next time. The player bar rearranges itself into a stack when it
+is narrow or tall.
+
+## Video
+
+Click **Video** (or press **V**) to open the video window, which starts as a floating window you
+can dock anywhere. When it is open and the song has a picture, the app downloads the
+picture-only stream with yt-dlp, decodes it with ffmpeg and shows each frame in step with the
+audio, which stays the clock: seeking, pausing and track changes carry over to the picture.
+Click the picture to play or pause.
+
+Use the **Quality** menu in the window to choose from the sizes that video actually offers
+(144p up to 4K, or *Auto*, which prefers 720p). Pictures wider than 1280 px are scaled down while
+decoding, and playback is capped at 30 fps, to keep it light. Nothing is downloaded while the
+window is closed, and each quality is cached separately next to the audio.
 
 ## Themes
 

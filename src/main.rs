@@ -18,6 +18,7 @@ mod theme;
 mod theme_ui;
 mod thumbs;
 mod toast;
+mod video;
 mod widgets;
 mod ytdlp;
 

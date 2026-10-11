@@ -115,12 +115,86 @@ fn parse_track(v: &Value) -> Option<Track> {
     Some(Track { id, title, channel, duration })
 }
 
+fn check_id(video_id: &str) -> Result<(), String> {
+    if video_id.is_empty() || !video_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(format!("refusing unusual video id {video_id:?}"));
+    }
+    Ok(())
+}
+
+/// One picture quality a video is available in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VideoFormat {
+    pub width: u32,
+    pub height: u32,
+    pub fps: f32,
+}
+
+/// Lists the picture qualities of a video, best first. Empty when the video
+/// has no picture track. Blocking.
+pub fn video_formats(video_id: &str) -> Result<Vec<VideoFormat>, String> {
+    check_id(video_id)?;
+    let url = format!("https://www.youtube.com/watch?v={video_id}");
+    let json = run(&["-J", "--no-playlist", "--skip-download", &url])?;
+    parse_video_formats(&json)
+}
+
+/// Reads the `formats` of yt-dlp's `-J` output: one entry per distinct
+/// height, keeping the widest and smoothest stream of that height.
+pub fn parse_video_formats(json: &str) -> Result<Vec<VideoFormat>, String> {
+    let value: Value = serde_json::from_str(json).map_err(|e| format!("bad yt-dlp output: {e}"))?;
+    let mut best: std::collections::BTreeMap<u32, VideoFormat> = std::collections::BTreeMap::new();
+    for f in value.get("formats").and_then(Value::as_array).into_iter().flatten() {
+        let has_picture = f.get("vcodec").and_then(Value::as_str).is_some_and(|c| c != "none");
+        let Some(height) = f.get("height").and_then(Value::as_u64).filter(|h| *h > 0 && has_picture) else { continue };
+        let height = height as u32;
+        let width = f.get("width").and_then(Value::as_u64).filter(|w| *w > 0).map_or(height * 16 / 9, |w| w as u32);
+        let fps = f.get("fps").and_then(Value::as_f64).filter(|f| *f > 0.0).map_or(30.0, |f| f as f32);
+        let candidate = VideoFormat { width, height, fps };
+        best.entry(height)
+            .and_modify(|b| {
+                if (candidate.width, candidate.fps as u32) > (b.width, b.fps as u32) {
+                    *b = candidate;
+                }
+            })
+            .or_insert(candidate);
+    }
+    Ok(best.into_values().rev().collect())
+}
+
+/// Returns the cached picture-only stream of a video at exactly `height`
+/// (or the closest below it), downloading it first if needed. Blocking.
+pub fn fetch_video(video_id: &str, height: u32, cache_dir: &Path) -> Result<PathBuf, String> {
+    check_id(video_id)?;
+    let prefix = format!("{video_id}.v{height}.");
+    if let Ok(entries) = std::fs::read_dir(cache_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let finished = !(name.ends_with(".part") || name.ends_with(".ytdl"));
+            if name.starts_with(&prefix) && finished && entry.path().is_file() {
+                return Ok(entry.path());
+            }
+        }
+    }
+    std::fs::create_dir_all(cache_dir).map_err(|e| format!("cannot create cache dir: {e}"))?;
+
+    let template = cache_dir.join(format!("{video_id}.v{height}.%(ext)s"));
+    let template = template.to_string_lossy();
+    let url = format!("https://www.youtube.com/watch?v={video_id}");
+    let format = format!("bestvideo[height={height}]/bestvideo[height<={height}]");
+    let stdout = run(&["-f", &format, "--no-playlist", "--no-part", "-o", &template, "--print", "after_move:filepath", &url])?;
+    stdout
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map(|l| PathBuf::from(l.trim()))
+        .ok_or_else(|| "yt-dlp did not report the downloaded video".to_owned())
+}
+
 /// Returns the cached audio file for a video, downloading it first if needed.
 /// Blocking: call from a worker thread, never the UI thread.
 pub fn fetch_audio(video_id: &str, cache_dir: &Path) -> Result<PathBuf, String> {
-    if !video_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        return Err(format!("refusing unusual video id {video_id:?}"));
-    }
+    check_id(video_id)?;
 
     for ext in ["m4a", "mp3"] {
         let cached = cache_dir.join(format!("{video_id}.{ext}"));
@@ -189,6 +263,31 @@ mod tests {
             channel: "Chan".into(),
             duration: Some(Duration::from_secs(60)),
         }]);
+    }
+
+    #[test]
+    fn lists_each_picture_height_once_best_first() {
+        let json = r#"{"formats": [
+            {"format_id": "140", "vcodec": "none", "acodec": "mp4a.40.2"},
+            {"format_id": "sb0", "vcodec": "none", "height": 45, "width": 80},
+            {"format_id": "134", "vcodec": "avc1", "height": 360, "width": 640, "fps": 30},
+            {"format_id": "243", "vcodec": "vp09", "height": 360, "width": 640, "fps": 30},
+            {"format_id": "298", "vcodec": "avc1", "height": 720, "width": 1280, "fps": 60},
+            {"format_id": "299", "vcodec": "avc1", "height": 720, "width": 1280, "fps": 30},
+            {"format_id": "160", "vcodec": "avc1", "height": 144, "fps": null}
+        ]}"#;
+        let formats = parse_video_formats(json).unwrap();
+        let heights: Vec<u32> = formats.iter().map(|f| f.height).collect();
+        assert_eq!(heights, [720, 360, 144]);
+        assert_eq!(formats[0].fps, 60.0, "the smoother 720p stream wins");
+        assert_eq!((formats[2].width, formats[2].fps), (256, 30.0), "missing width and fps get defaults");
+    }
+
+    #[test]
+    fn a_video_with_only_audio_has_no_picture_formats() {
+        let json = r#"{"formats": [{"vcodec": "none", "acodec": "opus"}]}"#;
+        assert!(parse_video_formats(json).unwrap().is_empty());
+        assert!(parse_video_formats(r#"{"id": "x"}"#).unwrap().is_empty());
     }
 
     #[test]

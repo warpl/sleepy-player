@@ -31,6 +31,7 @@ use crate::toast::{ToastKind, Toasts};
 use crate::widgets::{
     self, DragSource, Icon, TrackDrag, ROW_HEIGHT, TrackRowData, format_duration, format_total, heart_button, icon_button, round_play_button, track_row,
 };
+use crate::video::{self, Status as VideoStatus, VideoPlayer};
 use crate::ytdlp::{self, Track};
 
 mod dock;
@@ -118,6 +119,7 @@ pub struct App {
     toasts: Toasts,
     dock: dock::DockState,
     shortcuts_open: bool,
+    video: VideoPlayer,
     /// The volume to return to when un-muting.
     muted_volume: Option<f32>,
     ctx: egui::Context,
@@ -191,6 +193,7 @@ impl App {
             toasts: Toasts::default(),
             dock: dock::DockState::default(),
             shortcuts_open: false,
+            video: VideoPlayer::new(app_ctx.clone()),
             muted_volume: None,
             ctx: app_ctx,
             last_library_message: None,
@@ -291,6 +294,7 @@ impl App {
                 Ok(()) => {
                     audio.set_volume(volume);
                     self.status.clear();
+                    self.video.reset();
                 }
                 Err(e) => self.status = e,
             },
@@ -341,6 +345,7 @@ impl App {
     fn seek_at(&mut self, secs: f32) {
         if let Ok(audio) = &mut self.audio {
             audio.seek(Duration::from_secs_f32(secs.max(0.0)));
+            self.video.reset();
         }
     }
 
@@ -497,6 +502,9 @@ impl App {
         if press(M::NONE, Key::ArrowDown) {
             self.set_volume(self.volume - 0.05);
         }
+        if press(M::NONE, Key::V) {
+            self.toggle_video();
+        }
         if press(M::NONE, Key::M) {
             match self.muted_volume.take() {
                 Some(previous) => self.set_volume(previous),
@@ -514,6 +522,38 @@ impl App {
         }
     }
 
+    fn toggle_video(&mut self) {
+        let visible = self.settings.layout.panel(PanelId::Video).visible;
+        self.settings.layout.panel_mut(PanelId::Video).visible = !visible;
+        if !visible {
+            self.settings.layout.bring_to_front(PanelId::Video);
+        }
+        self.ctx.request_repaint();
+    }
+
+    /// Feeds the video player the current song and the audio clock.
+    fn update_video(&mut self, ctx: &egui::Context) {
+        let open = self.settings.layout.panel(PanelId::Video).visible;
+        let loaded = matches!(&self.audio, Ok(a) if a.is_loaded());
+        let id = self.current_track().map(|t| t.id.clone()).filter(|_| open && loaded);
+        let position = self.audio.as_ref().map(|a| a.position()).unwrap_or_default();
+        let before = self.video.status().clone();
+        self.video.update(&video::Wanted {
+            id: id.as_deref(),
+            cap: self.settings.video_quality,
+            position,
+            cache_dir: &self.cache_dir,
+        });
+        // A new status changes what the window shows, so draw it.
+        if *self.video.status() != before {
+            ctx.request_repaint();
+        }
+        let playing = matches!(&self.audio, Ok(a) if !a.is_paused());
+        if id.is_some() && playing && matches!(self.video.status(), VideoStatus::Playing(_)) {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+    }
+
     fn set_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(0.0, 1.5);
         if self.volume > 0.0 {
@@ -525,13 +565,14 @@ impl App {
     }
 
     fn shortcuts_window(&mut self, ctx: &egui::Context) {
-        const KEYS: [(&str, &str); 10] = [
+        const KEYS: [(&str, &str); 11] = [
             ("Space", "Play / pause"),
             ("← →", "Seek 5 seconds"),
             ("Ctrl + ← →", "Previous / next song"),
             ("↑ ↓", "Volume"),
             ("M", "Mute"),
             ("L", "Like the current song"),
+            ("V", "Show / hide the video"),
             ("/  or  Ctrl + F", "Search"),
             ("F1  or  ?", "This help"),
             ("Drag a song", "Drop it on Up next to queue it"),
@@ -600,6 +641,7 @@ impl App {
             PanelId::Songs => self.results_panel(ui),
             PanelId::Queue => self.queue_panel(ui),
             PanelId::Player => self.player_bar(ui),
+            PanelId::Video => self.video_panel(ui),
         }
     }
 
@@ -624,7 +666,7 @@ impl App {
                 SearchSource::YouTube => "Search YouTube, or paste a video or playlist link",
                 SearchSource::Library => "Search your synced songs",
             };
-            let width = (ui.available_width() - 272.0).max(120.0);
+            let width = (ui.available_width() - 352.0).max(120.0);
             let input = ui.add_sized(
                 [width, 36.0],
                 egui::TextEdit::singleline(&mut self.query)
@@ -655,6 +697,11 @@ impl App {
 
             if ui.add(egui::Button::new("Theme").min_size(vec2(72.0, 36.0))).clicked() {
                 self.theme_editor.toggle();
+            }
+            let video_open = self.settings.layout.panel(PanelId::Video).visible;
+            let video_button = egui::Button::new("Video").min_size(vec2(72.0, 36.0)).selected(video_open);
+            if ui.add(video_button).on_hover_text("Show the video, if the song has one (V)").clicked() {
+                self.toggle_video();
             }
             let layout_button = ui.add(egui::Button::new("Layout").min_size(vec2(72.0, 36.0)));
             if layout_button.clicked() {
@@ -977,6 +1024,80 @@ impl App {
             });
     }
 
+    // ---- drawing: video -------------------------------------------------
+
+    fn video_panel(&mut self, ui: &mut egui::Ui) {
+        let id = self.current_track().map(|t| t.id.clone());
+        let heights = id.as_deref().map(|id| self.video.heights(id)).unwrap_or_default();
+        let status = self.video.status().clone();
+
+        ui.horizontal(|ui| {
+            let (text, color) = match &status {
+                VideoStatus::Idle => ("Play a song to see its video".to_owned(), theme::text_dim()),
+                VideoStatus::Looking => ("Looking for the video…".to_owned(), theme::text_dim()),
+                VideoStatus::NoVideo => ("This song has no video".to_owned(), theme::text_dim()),
+                VideoStatus::Downloading(h) => (format!("Fetching {h}p…"), theme::text_dim()),
+                VideoStatus::Playing(h) => (format!("{h}p"), theme::text_dim()),
+                VideoStatus::Failed(_) => ("Video unavailable".to_owned(), theme::danger()),
+            };
+            ui.label(RichText::new(text).small().color(color));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if heights.is_empty() {
+                    return;
+                }
+                let quality = self.settings.video_quality;
+                let label = |cap: u32| if cap == 0 { "Auto".to_owned() } else { format!("{cap}p") };
+                egui::ComboBox::from_id_salt("video-quality")
+                    .selected_text(label(quality))
+                    .width(84.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.settings.video_quality, 0, "Auto");
+                        for h in &heights {
+                            ui.selectable_value(&mut self.settings.video_quality, *h, format!("{h}p"));
+                        }
+                    });
+                ui.label(RichText::new("Quality").small().color(theme::text_dim()));
+            });
+        });
+        ui.add_space(6.0);
+
+        let area = ui.available_rect_before_wrap();
+        let texture = self.video.texture().map(egui::load::SizedTexture::from_handle);
+        match texture {
+            Some(texture) => {
+                let size = texture.size;
+                let scale = (area.width() / size.x).min(area.height() / size.y);
+                let shown = egui::Rect::from_center_size(area.center(), size * scale);
+                let image = egui::Image::from_texture(texture).fit_to_exact_size(shown.size()).corner_radius(8.0);
+                let response = ui.put(shown, image.sense(egui::Sense::click()));
+                ui.painter().rect_stroke(shown, 8.0, Stroke::new(1.0, theme::stroke()), egui::StrokeKind::Inside);
+                if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.toggle_pause();
+                }
+            }
+            None => {
+                ui.painter().rect_filled(area, 8.0, theme::bg());
+                let mut inner = ui.new_child(UiBuilder::new().max_rect(area.shrink(16.0)).layout(Layout::top_down(Align::Center)));
+                inner.add_space((area.height() * 0.5 - 40.0).max(0.0));
+                match &status {
+                    VideoStatus::Looking | VideoStatus::Downloading(_) => {
+                        inner.spinner();
+                    }
+                    VideoStatus::Failed(error) => {
+                        inner.add(egui::Label::new(RichText::new(error).small().color(theme::danger())).wrap());
+                        if inner.button("Try again").clicked() {
+                            self.video.retry();
+                        }
+                    }
+                    VideoStatus::NoVideo => {
+                        inner.label(RichText::new("🎵").size(30.0).color(theme::text_dim()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     // ---- drawing: player bar -------------------------------------------
 
     fn player_bar(&mut self, ui: &mut egui::Ui) {
@@ -1163,6 +1284,7 @@ impl eframe::App for App {
         self.drain_messages(ctx);
         self.auto_advance(ctx);
         self.handle_keys(ctx);
+        self.update_video(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
