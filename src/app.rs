@@ -69,6 +69,8 @@ enum ListAction {
     Play(usize),
     Enqueue(usize),
     Like(usize),
+    OpenInMusic(usize),
+    CopyLink(usize),
 }
 
 pub struct App {
@@ -501,6 +503,10 @@ impl App {
                     );
                     if row.toggle_like {
                         action = Some(ListAction::Like(index));
+                    } else if row.open_in_music {
+                        action = Some(ListAction::OpenInMusic(index));
+                    } else if row.copy_link {
+                        action = Some(ListAction::CopyLink(index));
                     } else if row.enqueue {
                         action = Some(ListAction::Enqueue(index));
                     } else if row.play {
@@ -516,6 +522,17 @@ impl App {
             Some(ListAction::Like(i)) => {
                 let track = self.results[i].clone();
                 self.toggle_like(&track);
+            }
+            Some(ListAction::OpenInMusic(i)) => {
+                let url = music_url(&self.results[i].id);
+                if let Err(e) = webbrowser::open(&url) {
+                    self.status = format!("Could not open the browser: {e}");
+                }
+            }
+            Some(ListAction::CopyLink(i)) => {
+                let url = music_url(&self.results[i].id);
+                ctx.copy_text(url);
+                self.status = "Link copied.".to_owned();
             }
             None => {}
         }
@@ -677,7 +694,8 @@ impl App {
 
             if let Some(track) = &current {
                 let liked = self.library.is_liked(&track.id);
-                let (color, tip) = if liked { (ACCENT, "Remove from liked songs") } else { (TEXT_DIM, "Like") };
+                let color = if liked { ACCENT } else { TEXT_DIM };
+                let tip = widgets::like_tooltip(liked);
                 if icon_button(ui, Icon::Heart { filled: liked }, 38.0, color).on_hover_text(tip).clicked() {
                     like = true;
                 }
@@ -840,6 +858,11 @@ fn into_playable(track: models::Track) -> Track {
     Track { id: track.video_id, title: track.title, channel: track.artist, duration: track.duration }
 }
 
+/// Where a song can be opened in YouTube Music (to like it there, for example).
+fn music_url(video_id: &str) -> String {
+    format!("https://music.youtube.com/watch?v={video_id}")
+}
+
 /// The reverse, for tracks the user likes from the player.
 fn into_model(track: &Track) -> models::Track {
     models::Track {
@@ -855,6 +878,11 @@ fn into_model(track: &Track) -> models::Track {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn music_links_point_at_the_song() {
+        assert_eq!(music_url("abc123"), "https://music.youtube.com/watch?v=abc123");
+    }
 
     #[test]
     fn track_conversions_keep_the_playable_fields() {

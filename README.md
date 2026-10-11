@@ -85,8 +85,12 @@ Liking writes to your account, so the app asks for the broader
   **Sign out** and **sign in again** once to grant it.
 - Each like or unlike costs 51 of your 10,000 daily API quota units: 50 for the change and
   1 to ask YouTube afterwards whether it really took effect.
-- YouTube Music may take a minute to show a change, and phones cache the list: pull to
-  refresh. To check YouTube itself, open youtube.com/playlist?list=LL in a browser.
+- **Known limit:** a like made here lands in YouTube's *Liked videos*
+  (youtube.com/playlist?list=LL), but YouTube Music's own *Liked Music* list does not
+  always take it, and the public API has no way to add to that list. Unliking here
+  removes a song from both, so if you want it back in Liked Music, right-click the song,
+  choose **Open in YouTube Music**, and tap 👍 there.
+- Phones cache the list, so pull down to refresh after a change.
 - Liking is optimistic: the heart changes at once and is put back, with a message, if
   YouTube rejects the request.
 

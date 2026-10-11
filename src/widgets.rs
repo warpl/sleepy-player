@@ -261,6 +261,8 @@ pub struct RowResult {
     pub play: bool,
     pub enqueue: bool,
     pub toggle_like: bool,
+    pub open_in_music: bool,
+    pub copy_link: bool,
 }
 
 pub const ROW_HEIGHT: f32 = 60.0;
@@ -325,11 +327,41 @@ pub fn track_row(ui: &mut Ui, data: &TrackRowData<'_>) -> RowResult {
     if hovered || data.liked {
         let (color, filled) = if data.liked { (ACCENT, true) } else { (TEXT_DIM, false) };
         let heart = icon_button_at(ui, heart_rect, id.with("heart"), Icon::Heart { filled }, color);
-        let tip = if data.liked { "Remove from liked songs" } else { "Like" };
-        result.toggle_like = heart.on_hover_text(tip).clicked();
+        result.toggle_like = heart.on_hover_text(like_tooltip(data.liked)).clicked();
     }
-    result.play = row.clicked() && !result.enqueue && !result.toggle_like;
+    let row_clicked = row.clicked() && !result.enqueue && !result.toggle_like;
+
+    row.context_menu(|ui| {
+        if ui.button("Play").clicked() {
+            result.play = true;
+            ui.close();
+        }
+        if ui.button("Add to queue").clicked() {
+            result.enqueue = true;
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Open in YouTube Music").clicked() {
+            result.open_in_music = true;
+            ui.close();
+        }
+        if ui.button("Copy link").clicked() {
+            result.copy_link = true;
+            ui.close();
+        }
+    });
+    result.play |= row_clicked;
     result
+}
+
+/// Hover text for a like heart. Unliking carries a warning: YouTube's public
+/// API cannot put a song back into YouTube Music's own "Liked Music" list.
+pub fn like_tooltip(liked: bool) -> &'static str {
+    if liked {
+        "Unlike. To restore it in YouTube Music later, like it there."
+    } else {
+        "Like"
+    }
 }
 
 pub const QUEUE_ROW_HEIGHT: f32 = 52.0;
