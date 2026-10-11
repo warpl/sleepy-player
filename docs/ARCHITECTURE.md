@@ -36,6 +36,7 @@ src/
   layout.rs         panel layout model and geometry (pure, unit tested)
   app/dock.rs       dock host: docked/floating panels, drag state machine, layout menu
   app/queue_ops.rs  inserting and reordering the queue
+  media_keys.rs     OS media keys and now-playing tile (souvlaki: SMTC / MPRIS)
   video.rs          ffmpeg decoder thread, frame pacing, VideoPlayer state machine
   widgets.rs        shape-drawn icons, song/queue rows, nav items, toggle switch
   thumbs.rs         album-art downloader: fetch, center-crop, cache as textures
@@ -149,6 +150,13 @@ its dock and carry on as a floating window in the same gesture. egui remembers p
 id, so ids include a `generation` counter that is bumped when the layout is replaced from
 outside (presets, reset); otherwise egui would keep the old sizes.
 
+### Media keys
+
+`media_keys.rs` wraps souvlaki. OS events arrive on a library thread, are translated to a small
+`MediaCommand` enum (pure, tested) and sent to the UI thread over a channel that also wakes egui;
+`Sync::plan` decides what to tell the OS so metadata and playback state are only pushed when they
+change or on a seek, because the OS extrapolates the position itself.
+
 ### Video
 
 `VideoPlayer` is told each frame which song is wanted (only when the window is open) and the
@@ -157,7 +165,8 @@ stream, and runs `ffmpeg -ss <pos> ... -f rawvideo -pix_fmt rgba -` on a worker 
 feeds a small bounded channel, so decoding pauses when the buffer is full. The UI thread takes
 the newest frame whose timestamp is not later than the audio clock and skips late ones. A seek or
 track load restarts the decoder at the new position; changing quality keeps the old picture up
-until the first new frame arrives.
+until the first new frame arrives. Qualities are named by the short side of the picture
+(`VideoFormat::quality`), so vertical and wide videos share one menu.
 
 ## Cache
 

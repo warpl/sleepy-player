@@ -22,6 +22,7 @@ use crate::audio::Audio;
 use crate::fx;
 use crate::layout::PanelId;
 use crate::library_ui::LibraryPanel;
+use crate::media_keys::{MediaCommand, MediaKeys, PlayState};
 use crate::theme;
 use crate::settings::{Settings, SettingsStore};
 use crate::theme::{ThemeController, ThemeLibrary};
@@ -120,6 +121,8 @@ pub struct App {
     dock: dock::DockState,
     shortcuts_open: bool,
     video: VideoPlayer,
+    /// Created on the first frame, once the window exists.
+    media: Option<MediaKeys>,
     /// The volume to return to when un-muting.
     muted_volume: Option<f32>,
     ctx: egui::Context,
@@ -194,6 +197,7 @@ impl App {
             dock: dock::DockState::default(),
             shortcuts_open: false,
             video: VideoPlayer::new(app_ctx.clone()),
+            media: None,
             muted_volume: None,
             ctx: app_ctx,
             last_library_message: None,
@@ -522,6 +526,67 @@ impl App {
         }
     }
 
+    /// Acts on the keyboard's media keys and keeps the OS tile up to date.
+    fn handle_media_keys(&mut self, ctx: &egui::Context) {
+        let Some(media) = &self.media else { return };
+        for command in media.poll() {
+            self.media_command(ctx, command);
+        }
+        let (state, position) = match &self.audio {
+            Ok(a) if a.is_loaded() && !a.is_paused() => (PlayState::Playing, a.position()),
+            Ok(a) if a.is_loaded() => (PlayState::Paused, a.position()),
+            // A song that is still downloading is about to play, not stopped.
+            _ if self.current_track().is_some_and(|t| matches!(self.downloads.get(&t.id), Some(Download::Pending))) => {
+                (PlayState::Paused, Duration::ZERO)
+            }
+            _ => (PlayState::Stopped, Duration::ZERO),
+        };
+        let track = self.current_track().cloned();
+        if let Some(media) = &mut self.media {
+            media.update(track.as_ref(), state, position);
+        }
+    }
+
+    fn media_command(&mut self, ctx: &egui::Context, command: MediaCommand) {
+        let (loaded, paused) = match &self.audio {
+            Ok(a) => (a.is_loaded(), a.is_paused()),
+            Err(_) => (false, false),
+        };
+        // Starts the queue when nothing is loaded yet.
+        let start = |app: &mut Self| {
+            if let Some(i) = app.current.or(if app.queue.is_empty() { None } else { Some(0) }) {
+                app.play_index(ctx, i);
+            }
+        };
+        match command {
+            MediaCommand::Toggle if loaded => self.toggle_pause(),
+            MediaCommand::Play if loaded => {
+                if paused {
+                    self.toggle_pause();
+                }
+            }
+            MediaCommand::Toggle | MediaCommand::Play => start(self),
+            MediaCommand::Pause => {
+                if loaded && !paused {
+                    self.toggle_pause();
+                }
+            }
+            MediaCommand::Next => self.next(ctx),
+            MediaCommand::Previous => self.previous(ctx),
+            MediaCommand::Stop => self.stop_audio(),
+            MediaCommand::SeekBy(secs) => {
+                if let Ok(audio) = &self.audio
+                    && audio.is_loaded()
+                {
+                    let length = audio.duration().map_or(f32::MAX, |d| d.as_secs_f32());
+                    let target = (audio.position().as_secs_f32() + secs).clamp(0.0, length);
+                    self.seek_at(target);
+                }
+            }
+            MediaCommand::SeekTo(secs) => self.seek_at(secs),
+        }
+    }
+
     fn toggle_video(&mut self) {
         let visible = self.settings.layout.panel(PanelId::Video).visible;
         self.settings.layout.panel_mut(PanelId::Video).visible = !visible;
@@ -592,6 +657,12 @@ impl App {
                         ui.end_row();
                     }
                 });
+                ui.add_space(8.0);
+                let media = match self.media.as_ref().and_then(MediaKeys::error) {
+                    Some(why) => format!("Media keys are unavailable here ({why})."),
+                    None => "Play/pause, next, previous and stop keys work even when this window is in the background.".to_owned(),
+                };
+                ui.add(egui::Label::new(RichText::new(media).small().color(theme::text_dim())).wrap());
             });
         self.shortcuts_open = open;
     }
@@ -1278,12 +1349,16 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if self.media.is_none() {
+            self.media = Some(MediaKeys::new(ctx.clone(), window_handle(frame)));
+        }
         self.themes.tick(ctx);
         self.update_ambient(ctx);
         self.drain_messages(ctx);
         self.auto_advance(ctx);
         self.handle_keys(ctx);
+        self.handle_media_keys(ctx);
         self.update_video(ctx);
     }
 
@@ -1309,6 +1384,21 @@ impl eframe::App for App {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
     }
+}
+
+/// The native window handle, which Windows needs for its media controls.
+#[cfg(windows)]
+fn window_handle(frame: &eframe::Frame) -> Option<*mut std::ffi::c_void> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match frame.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as *mut std::ffi::c_void),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+fn window_handle(_frame: &eframe::Frame) -> Option<*mut std::ffi::c_void> {
+    None
 }
 
 fn search_box_id() -> egui::Id {

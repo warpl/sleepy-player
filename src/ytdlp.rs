@@ -130,7 +130,15 @@ pub struct VideoFormat {
     pub fps: f32,
 }
 
-/// Lists the picture qualities of a video, best first. Empty when the video
+impl VideoFormat {
+    /// The size people name a quality by: the short side, so a vertical
+    /// 1080x1920 video is "1080p" just like a wide 1920x1080 one.
+    pub fn quality(&self) -> u32 {
+        self.width.min(self.height)
+    }
+}
+
+/// Lists the picture qualities of a video (see [`VideoFormat::quality`]), best first. Empty when the video
 /// has no picture track. Blocking.
 pub fn video_formats(video_id: &str) -> Result<Vec<VideoFormat>, String> {
     check_id(video_id)?;
@@ -140,7 +148,7 @@ pub fn video_formats(video_id: &str) -> Result<Vec<VideoFormat>, String> {
 }
 
 /// Reads the `formats` of yt-dlp's `-J` output: one entry per distinct
-/// height, keeping the widest and smoothest stream of that height.
+/// quality, keeping the widest and smoothest stream of that height.
 pub fn parse_video_formats(json: &str) -> Result<Vec<VideoFormat>, String> {
     let value: Value = serde_json::from_str(json).map_err(|e| format!("bad yt-dlp output: {e}"))?;
     let mut best: std::collections::BTreeMap<u32, VideoFormat> = std::collections::BTreeMap::new();
@@ -151,7 +159,7 @@ pub fn parse_video_formats(json: &str) -> Result<Vec<VideoFormat>, String> {
         let width = f.get("width").and_then(Value::as_u64).filter(|w| *w > 0).map_or(height * 16 / 9, |w| w as u32);
         let fps = f.get("fps").and_then(Value::as_f64).filter(|f| *f > 0.0).map_or(30.0, |f| f as f32);
         let candidate = VideoFormat { width, height, fps };
-        best.entry(height)
+        best.entry(candidate.quality())
             .and_modify(|b| {
                 if (candidate.width, candidate.fps as u32) > (b.width, b.fps as u32) {
                     *b = candidate;
@@ -162,9 +170,10 @@ pub fn parse_video_formats(json: &str) -> Result<Vec<VideoFormat>, String> {
     Ok(best.into_values().rev().collect())
 }
 
-/// Returns the cached picture-only stream of a video at exactly `height`
-/// (or the closest below it), downloading it first if needed. Blocking.
-pub fn fetch_video(video_id: &str, height: u32, cache_dir: &Path) -> Result<PathBuf, String> {
+/// Returns the cached picture-only stream of a video at `quality` (or the
+/// closest below it), downloading it first if needed. Blocking.
+pub fn fetch_video(video_id: &str, quality: u32, cache_dir: &Path) -> Result<PathBuf, String> {
+    let height = quality;
     check_id(video_id)?;
     let prefix = format!("{video_id}.v{height}.");
     if let Ok(entries) = std::fs::read_dir(cache_dir) {
@@ -181,7 +190,10 @@ pub fn fetch_video(video_id: &str, height: u32, cache_dir: &Path) -> Result<Path
     let template = cache_dir.join(format!("{video_id}.v{height}.%(ext)s"));
     let template = template.to_string_lossy();
     let url = format!("https://www.youtube.com/watch?v={video_id}");
-    let format = format!("bestvideo[height={height}]/bestvideo[height<={height}]");
+    // Wide videos are named by their height, vertical ones by their width.
+    let format = format!(
+        "bestvideo[height={height}][width>={height}]/bestvideo[width={height}][height>width]/bestvideo[height<={height}]/bestvideo[width<={height}]"
+    );
     let stdout = run(&["-f", &format, "--no-playlist", "--no-part", "-o", &template, "--print", "after_move:filepath", &url])?;
     stdout
         .lines()
@@ -288,6 +300,18 @@ mod tests {
         let json = r#"{"formats": [{"vcodec": "none", "acodec": "opus"}]}"#;
         assert!(parse_video_formats(json).unwrap().is_empty());
         assert!(parse_video_formats(r#"{"id": "x"}"#).unwrap().is_empty());
+    }
+
+    #[test]
+    fn vertical_videos_are_named_by_their_short_side() {
+        let json = r#"{"formats": [
+            {"vcodec": "avc1", "height": 1920, "width": 1080, "fps": 30},
+            {"vcodec": "avc1", "height": 1280, "width": 720, "fps": 30},
+            {"vcodec": "avc1", "height": 640, "width": 360, "fps": 30}
+        ]}"#;
+        let formats = parse_video_formats(json).unwrap();
+        assert_eq!(formats.iter().map(VideoFormat::quality).collect::<Vec<_>>(), [1080, 720, 360]);
+        assert_eq!((formats[0].width, formats[0].height), (1080, 1920));
     }
 
     #[test]

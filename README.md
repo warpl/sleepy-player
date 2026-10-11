@@ -15,6 +15,7 @@ through [yt-dlp](https://github.com/yt-dlp/yt-dlp).
 - **Customizable layout:** dock, float, resize, hide and save panels (see [Layout](#layout))
 - **Themes** and lots of small animations (see [Themes](#themes))
 - Drag songs onto *Up next* to queue them; drag queue rows to reorder
+- **Media keys:** play/pause, next, previous and stop on your keyboard work even when the window is in the background (see [Media keys](#media-keys))
 - Keyboard shortcuts (press **F1** in the app)
 - The next track is downloaded in the background while the current one plays
 - Downloaded audio is cached, so replaying a track starts instantly
@@ -158,7 +159,7 @@ set `YTMUSIC_THUMBNAIL_BASE` to use another host, for example behind a proxy.
 ## Layout
 
 The window is made of five panels: **Library**, **Songs**, **Up next**, **Player** and **Video**.
-Hover the top edge of any panel to reveal its handle:
+Hover the top edge of any panel to reveal its handle, which sits at the top **right**:
 
 - **Drag the handle** to carry the panel. Drop it on an edge zone (left, right, top, bottom or
   center) to dock it there, or anywhere else to leave it floating as a window.
@@ -173,6 +174,15 @@ Docked side panels can be resized by dragging their inner edge. The arrangement 
 `settings.json`, so it is there next time. The player bar rearranges itself into a stack when it
 is narrow or tall.
 
+## Media keys
+
+The keyboard's play/pause, next, previous and stop keys control the player from anywhere, and the
+song shows up in the operating system's own now-playing tile with its title, channel, cover and
+position. On Windows this is the System Media Transport Controls (the volume flyout and lock
+screen); on Linux it is MPRIS over the D-Bus session bus, so it also works with GNOME and KDE
+panels, `playerctl` and phone-link apps. Without a session bus the app runs normally and the
+shortcuts window (F1) says the media keys are unavailable.
+
 ## Video
 
 Click **Video** (or press **V**) to open the video window, which starts as a floating window you
@@ -182,7 +192,8 @@ audio, which stays the clock: seeking, pausing and track changes carry over to t
 Click the picture to play or pause.
 
 Use the **Quality** menu in the window to choose from the sizes that video actually offers
-(144p up to 4K, or *Auto*, which prefers 720p). Pictures wider than 1280 px are scaled down while
+(144p up to 4K, or *Auto*, which prefers 720p; vertical videos are named by their short side, so a
+vertical 1080x1920 video is 1080p). Pictures with a side over 1280 px are scaled down while
 decoding, and playback is capped at 30 fps, to keep it light. Nothing is downloaded while the
 window is closed, and each quality is cached separately next to the audio.
 

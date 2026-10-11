@@ -264,13 +264,12 @@ impl App {
 
     fn floating_header(&mut self, ui: &mut Ui, id: PanelId, locked: bool) {
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), HEADER_H), Sense::click_and_drag());
+        // The grip sits at the right end, where the buttons are.
         if !locked {
-            let painter = ui.painter();
-            paint_icon(painter, pos2(rect.left() + 18.0, rect.center().y), 16.0, Icon::Grip, theme::text_dim());
+            paint_icon(ui.painter(), pos2(rect.right() - 18.0, rect.center().y), 16.0, Icon::Grip, theme::text_dim());
         }
-        let title_x = rect.left() + if locked { 14.0 } else { 34.0 };
         ui.painter().text(
-            pos2(title_x, rect.center().y),
+            pos2(rect.left() + 14.0, rect.center().y),
             Align2::LEFT_CENTER,
             id.title(),
             FontId::proportional(14.0),
@@ -281,8 +280,8 @@ impl App {
         let mut menu_anchor = None;
         let mut hide = false;
         if !locked {
-            let close = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), Vec2::splat(26.0));
-            let menu = Rect::from_center_size(pos2(rect.right() - 46.0, rect.center().y), Vec2::splat(26.0));
+            let close = Rect::from_center_size(pos2(rect.right() - 46.0, rect.center().y), Vec2::splat(26.0));
+            let menu = Rect::from_center_size(pos2(rect.right() - 74.0, rect.center().y), Vec2::splat(26.0));
             let menu_resp = icon_button_at(ui, menu, Id::new(("float-menu", id)), Icon::Dots, theme::text_dim());
             if menu_resp.on_hover_text("Move or dock").clicked() {
                 menu_anchor = Some(menu);
@@ -352,7 +351,7 @@ impl App {
         }
 
         let rect = Rect::from_center_size(
-            pos2(panel_rect.center().x, panel_rect.top() + PILL_H * 0.5 + 5.0),
+            pos2(panel_rect.right() - PILL_W * 0.5 - 10.0, panel_rect.top() + PILL_H * 0.5 + 5.0),
             vec2(PILL_W, PILL_H),
         );
         let mut start_drag = false;
@@ -363,15 +362,15 @@ impl App {
             let (r, response) = ui.allocate_exact_size(rect.size(), Sense::click_and_drag());
             ui.painter().rect_filled(r, CornerRadius::same(11), theme::surface());
             ui.painter().rect_stroke(r, CornerRadius::same(11), Stroke::new(1.0, theme::stroke()), StrokeKind::Inside);
-            paint_icon(ui.painter(), pos2(r.left() + 14.0, r.center().y), 14.0, Icon::Grip, theme::text_dim());
+            paint_icon(ui.painter(), pos2(r.right() - 14.0, r.center().y), 14.0, Icon::Grip, theme::text_dim());
             ui.painter().text(
-                pos2(r.left() + 28.0, r.center().y),
+                pos2(r.left() + 12.0, r.center().y),
                 Align2::LEFT_CENTER,
                 id.title(),
                 FontId::proportional(12.0),
                 theme::text_dim(),
             );
-            let dots = Rect::from_center_size(pos2(r.right() - 14.0, r.center().y), Vec2::splat(20.0));
+            let dots = Rect::from_center_size(pos2(r.right() - 40.0, r.center().y), Vec2::splat(20.0));
             let dots_resp = icon_button_at(ui, dots, Id::new(("pill-menu", id)), Icon::Dots, theme::text_dim());
             if dots_resp.on_hover_text("Move or dock").clicked() {
                 menu = Some(dots);

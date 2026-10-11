@@ -17,9 +17,9 @@ use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 
 use crate::ytdlp::{self, VideoFormat};
 
-/// Frames wider than this are scaled down while decoding; the window is
-/// never bigger on a typical screen, and it keeps the pipe light.
-const MAX_DECODE_WIDTH: u32 = 1280;
+/// Frames with a longer side than this are scaled down while decoding; the
+/// window is never bigger on a typical screen, and it keeps the pipe light.
+const MAX_DECODE_SIDE: u32 = 1280;
 const MAX_FPS: f32 = 30.0;
 /// What "Auto" picks when available: sharp, without a huge download.
 const AUTO_HEIGHT: u32 = 720;
@@ -40,11 +40,13 @@ pub fn pick_height(available: &[u32], cap: u32) -> Option<u32> {
         .or_else(|| available.iter().copied().min())
 }
 
-/// Output size for a format, keeping its shape.
+/// Output size for a format: its own shape, shrunk until neither side is
+/// over the cap, with even numbers because the video codecs need them.
 pub fn size_for(format: &VideoFormat) -> (u32, u32) {
-    let w = format.width.clamp(2, MAX_DECODE_WIDTH) & !1;
-    let h = (u64::from(w) * u64::from(format.height) / u64::from(format.width.max(1))) as u32;
-    (w.max(2), (h & !1).max(2))
+    let (w, h) = (format.width.max(2) as f32, format.height.max(2) as f32);
+    let scale = (MAX_DECODE_SIDE as f32 / w).min(MAX_DECODE_SIDE as f32 / h).min(1.0);
+    let even = |v: f32| ((v * scale).round() as u32 & !1).max(2);
+    (even(w), even(h))
 }
 
 pub struct Frame {
@@ -188,6 +190,14 @@ enum Event {
     File(String, u32, Result<PathBuf, String>),
 }
 
+enum Resolved {
+    Looking,
+    NoVideo,
+    Downloading(u32),
+    Failed(String),
+    Ready { quality: u32, format: VideoFormat, path: PathBuf },
+}
+
 enum Lookup<T> {
     Pending,
     Ready(T),
@@ -229,7 +239,7 @@ pub struct VideoPlayer {
 pub struct Wanted<'a> {
     /// The song to show, when the window is open and a song is playing.
     pub id: Option<&'a str>,
-    /// Quality cap in pixels of height; 0 for auto.
+    /// Quality cap, by the short side of the picture; 0 for auto.
     pub cap: u32,
     /// The audio clock.
     pub position: Duration,
@@ -264,7 +274,7 @@ impl VideoPlayer {
     /// The qualities of `id`, best first, once known.
     pub fn heights(&self, id: &str) -> Vec<u32> {
         match self.formats.get(id) {
-            Some(Lookup::Ready(formats)) => formats.iter().map(|f| f.height).collect(),
+            Some(Lookup::Ready(formats)) => formats.iter().map(VideoFormat::quality).collect(),
             _ => Vec::new(),
         }
     }
@@ -313,47 +323,24 @@ impl VideoPlayer {
             self.decode_error = None;
         }
 
-        let formats = match self.formats.get(id) {
-            None => {
-                self.formats.insert(id.to_owned(), Lookup::Pending);
-                self.spawn_formats(id);
+        let (height, format, path) = match self.resolve(id, wanted.cap, wanted.cache_dir) {
+            Resolved::Looking => {
                 self.status = Status::Looking;
                 return;
             }
-            Some(Lookup::Pending) => {
-                self.status = Status::Looking;
+            Resolved::NoVideo => {
+                self.status = Status::NoVideo;
                 return;
             }
-            Some(Lookup::Failed(e)) => {
-                self.status = Status::Failed(e.clone());
-                return;
-            }
-            Some(Lookup::Ready(formats)) => formats.clone(),
-        };
-        let heights: Vec<u32> = formats.iter().map(|f| f.height).collect();
-        let Some(height) = pick_height(&heights, wanted.cap) else {
-            self.status = Status::NoVideo;
-            return;
-        };
-        let format = *formats.iter().find(|f| f.height == height).expect("picked from the list");
-
-        let key = (id.to_owned(), height);
-        let path = match self.files.get(&key) {
-            None => {
-                self.files.insert(key, Lookup::Pending);
-                self.spawn_file(id, height, wanted.cache_dir);
+            Resolved::Downloading(height) => {
                 self.status = Status::Downloading(height);
                 return;
             }
-            Some(Lookup::Pending) => {
-                self.status = Status::Downloading(height);
+            Resolved::Failed(error) => {
+                self.status = Status::Failed(error);
                 return;
             }
-            Some(Lookup::Failed(e)) => {
-                self.status = Status::Failed(e.clone());
-                return;
-            }
-            Some(Lookup::Ready(path)) => path.clone(),
+            Resolved::Ready { quality, format, path } => (quality, format, path),
         };
         if let Some(error) = &self.decode_error {
             self.status = Status::Failed(error.clone());
@@ -388,6 +375,36 @@ impl VideoPlayer {
         if let Some(Some(error)) = decoder.ended() {
             self.decode_error = Some(error.clone());
             self.status = Status::Failed(error.clone());
+        }
+    }
+
+    /// Looks up and downloads what `id` needs, one step per call; asks for
+    /// nothing twice.
+    fn resolve(&mut self, id: &str, cap: u32, cache_dir: &Path) -> Resolved {
+        let formats = match self.formats.get(id) {
+            None => {
+                self.formats.insert(id.to_owned(), Lookup::Pending);
+                self.spawn_formats(id);
+                return Resolved::Looking;
+            }
+            Some(Lookup::Pending) => return Resolved::Looking,
+            Some(Lookup::Failed(e)) => return Resolved::Failed(e.clone()),
+            Some(Lookup::Ready(formats)) => formats.clone(),
+        };
+        let qualities: Vec<u32> = formats.iter().map(VideoFormat::quality).collect();
+        let Some(quality) = pick_height(&qualities, cap) else { return Resolved::NoVideo };
+        let format = *formats.iter().find(|f| f.quality() == quality).expect("picked from the list");
+
+        let key = (id.to_owned(), quality);
+        match self.files.get(&key) {
+            None => {
+                self.files.insert(key, Lookup::Pending);
+                self.spawn_file(id, quality, cache_dir);
+                Resolved::Downloading(quality)
+            }
+            Some(Lookup::Pending) => Resolved::Downloading(quality),
+            Some(Lookup::Failed(e)) => Resolved::Failed(e.clone()),
+            Some(Lookup::Ready(path)) => Resolved::Ready { quality, format, path: path.clone() },
         }
     }
 
@@ -431,7 +448,8 @@ mod tests {
         assert_eq!(size_for(&f(1920, 1080)), (1280, 720), "wide pictures are scaled down");
         assert_eq!(size_for(&f(3840, 2160)), (1280, 720));
         assert_eq!(size_for(&f(426, 240)), (426, 240));
-        assert_eq!(size_for(&f(1080, 1920)), (1080, 1920), "vertical video");
+        assert_eq!(size_for(&f(1080, 1920)), (720, 1280), "vertical video keeps its shape");
+        assert_eq!(size_for(&f(720, 1280)), (720, 1280));
         let (w, h) = size_for(&f(853, 480));
         assert!(w % 2 == 0 && h % 2 == 0);
     }
