@@ -17,9 +17,13 @@ use ytmusic_core::config::GoogleConfig;
 use ytmusic_core::library::{Auth, Library, LibraryEvent};
 use ytmusic_core::models;
 
+use crate::anim;
 use crate::audio::Audio;
 use crate::library_ui::LibraryPanel;
-use crate::theme::{ACCENT, BG, DANGER, PANEL, STROKE, TEXT, TEXT_DIM};
+use crate::theme;
+use crate::settings::{Settings, SettingsStore};
+use crate::theme::{ThemeController, ThemeLibrary};
+use crate::theme_ui::ThemeEditor;
 use crate::thumbs::Thumbnails;
 use crate::widgets::{
     self, Icon, ROW_HEIGHT, TrackRowData, format_duration, format_total, icon_button, round_play_button, track_row,
@@ -102,6 +106,10 @@ pub struct App {
     library: Library,
     library_panel: LibraryPanel,
     thumbs: Thumbnails,
+    settings: Settings,
+    settings_store: SettingsStore,
+    themes: ThemeController,
+    theme_editor: ThemeEditor,
     /// Keeps the background runtime alive for the library's async work.
     _runtime: tokio::runtime::Runtime,
 }
@@ -122,6 +130,10 @@ impl App {
         let (cache, cache_note) = open_library_cache();
         let auth = GoogleConfig::load().map(|config| Auth::from_config(&config));
         let thumbs = Thumbnails::new(runtime.handle().clone(), ctx.clone());
+        let settings = Settings::load_from(&Settings::default_path());
+        anim::set_motion(settings.animations);
+        let themes = ThemeController::new(ThemeLibrary::load(ThemeLibrary::default_dir()), &settings.theme, &ctx);
+        let settings_store = SettingsStore::new(Settings::default_path(), &settings);
         let library = Library::new(
             runtime.handle().clone(),
             std::sync::Arc::new(move || ctx.request_repaint()),
@@ -150,6 +162,10 @@ impl App {
             library,
             library_panel: LibraryPanel::default(),
             thumbs,
+            settings,
+            settings_store,
+            themes,
+            theme_editor: ThemeEditor::default(),
             _runtime: runtime,
         }
     }
@@ -401,7 +417,7 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
-            ui.label(RichText::new("♪").size(24.0).strong().color(ACCENT));
+            ui.label(RichText::new("♪").size(24.0).strong().color(theme::accent()));
             ui.label(RichText::new("YT Music").size(18.0).strong());
             ui.add_space(20.0);
 
@@ -418,7 +434,7 @@ impl App {
                 SearchSource::YouTube => "Search YouTube, or paste a video or playlist link",
                 SearchSource::Library => "Search your synced songs",
             };
-            let width = (ui.available_width() - 100.0).max(120.0);
+            let width = (ui.available_width() - 196.0).max(120.0);
             let input = ui.add_sized(
                 [width, 36.0],
                 egui::TextEdit::singleline(&mut self.query)
@@ -428,13 +444,17 @@ impl App {
             );
             let submitted = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
 
-            let button = egui::Button::new(RichText::new("Search").strong().color(egui::Color32::WHITE))
-                .fill(ACCENT)
+            let button = egui::Button::new(RichText::new("Search").strong().color(theme::on_accent()))
+                .fill(theme::accent())
                 .min_size(vec2(84.0, 36.0));
             let clicked = ui.add_enabled(!self.searching, button).clicked();
             if submitted || clicked {
                 let ctx = ui.ctx().clone();
                 self.submit_search(&ctx);
+            }
+
+            if ui.add(egui::Button::new("Theme").min_size(vec2(72.0, 36.0))).clicked() {
+                self.theme_editor.toggle();
             }
         });
     }
@@ -462,14 +482,14 @@ impl App {
                 if !total.is_zero() {
                     subtitle = format!("{subtitle} · {}", format_total(total));
                 }
-                ui.label(RichText::new(subtitle).color(TEXT_DIM));
+                ui.label(RichText::new(subtitle).color(theme::text_dim()));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(egui::Button::new(RichText::new("Shuffle").strong()).min_size(vec2(96.0, 36.0))).clicked() {
                     shuffle = true;
                 }
-                let button = egui::Button::new(RichText::new("▶  Play all").strong().color(egui::Color32::WHITE))
-                    .fill(ACCENT)
+                let button = egui::Button::new(RichText::new("▶  Play all").strong().color(theme::on_accent()))
+                    .fill(theme::accent())
                     .min_size(vec2(116.0, 36.0));
                 if ui.add(button).clicked() {
                     play_all = true;
@@ -558,13 +578,13 @@ impl App {
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() * 0.32).max(40.0));
             let (rect, _) = ui.allocate_exact_size(vec2(72.0, 72.0), egui::Sense::hover());
-            ui.painter().circle_filled(rect.center(), 36.0, crate::theme::SURFACE);
+            ui.painter().circle_filled(rect.center(), 36.0, theme::surface());
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 "♪",
                 egui::FontId::proportional(34.0),
-                TEXT_DIM,
+                theme::text_dim(),
             );
             ui.add_space(10.0);
             if self.searching {
@@ -572,7 +592,7 @@ impl App {
             }
             ui.label(RichText::new(headline).size(20.0).strong());
             if !hint.is_empty() {
-                ui.label(RichText::new(hint).color(TEXT_DIM));
+                ui.label(RichText::new(hint).color(theme::text_dim()));
             }
         });
     }
@@ -585,7 +605,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Up next").size(18.0).strong());
             if !self.queue.is_empty() {
-                ui.label(RichText::new(self.queue.len().to_string()).color(TEXT_DIM));
+                ui.label(RichText::new(self.queue.len().to_string()).color(theme::text_dim()));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if !self.queue.is_empty() && ui.small_button("Clear").clicked() {
@@ -602,7 +622,7 @@ impl App {
         }
         if self.queue.is_empty() {
             ui.add_space(8.0);
-            ui.label(RichText::new("Your queue is empty. Play a song, or use + on any row to add it.").color(TEXT_DIM));
+            ui.label(RichText::new("Your queue is empty. Play a song, or use + on any row to add it.").color(theme::text_dim()));
             return;
         }
 
@@ -679,22 +699,22 @@ impl App {
                 match &current {
                     Some(track) => {
                         ui.add(egui::Label::new(RichText::new(&track.title).size(15.0).strong()).truncate());
-                        ui.add(egui::Label::new(RichText::new(&track.channel).color(TEXT_DIM)).truncate());
+                        ui.add(egui::Label::new(RichText::new(&track.channel).color(theme::text_dim())).truncate());
                     }
                     None => {
                         ui.label(RichText::new("Nothing playing").size(15.0).strong());
                     }
                 }
                 if let Some(error) = audio_error.as_deref().filter(|_| status.is_empty()) {
-                    ui.add(egui::Label::new(RichText::new(error).small().color(DANGER)).truncate());
+                    ui.add(egui::Label::new(RichText::new(error).small().color(theme::danger())).truncate());
                 } else if !status.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(&status).small().color(TEXT_DIM)).truncate());
+                    ui.add(egui::Label::new(RichText::new(&status).small().color(theme::text_dim())).truncate());
                 }
             });
 
             if let Some(track) = &current {
                 let liked = self.library.is_liked(&track.id);
-                let color = if liked { ACCENT } else { TEXT_DIM };
+                let color = if liked { theme::accent() } else { theme::text_dim() };
                 let tip = widgets::like_tooltip(liked);
                 if icon_button(ui, Icon::Heart { filled: liked }, 38.0, color).on_hover_text(tip).clicked() {
                     like = true;
@@ -723,7 +743,7 @@ impl App {
             let controls_width = 38.0 + 14.0 + 44.0 + 14.0 + 38.0;
             ui.horizontal(|ui| {
                 ui.add_space(((ui.available_width() - controls_width) / 2.0).max(0.0));
-                if icon_button(ui, Icon::Prev, 38.0, TEXT).on_hover_text("Previous").clicked() {
+                if icon_button(ui, Icon::Prev, 38.0, theme::text()).on_hover_text("Previous").clicked() {
                     self.previous(&ctx);
                 }
                 ui.add_space(6.0);
@@ -735,7 +755,7 @@ impl App {
                     }
                 }
                 ui.add_space(6.0);
-                if icon_button(ui, Icon::Next, 38.0, TEXT).on_hover_text("Next").clicked() {
+                if icon_button(ui, Icon::Next, 38.0, theme::text()).on_hover_text("Next").clicked() {
                     self.next(&ctx);
                 }
             });
@@ -752,7 +772,7 @@ impl App {
                     egui::Label::new(
                         RichText::new(format_duration(Duration::from_secs_f32(self.seek_drag.unwrap_or(shown))))
                             .small()
-                            .color(TEXT_DIM),
+                            .color(theme::text_dim()),
                     ),
                 );
                 ui.spacing_mut().slider_width = (ui.available_width() - time_width - ui.spacing().item_spacing.x).max(60.0);
@@ -771,7 +791,7 @@ impl App {
                 }
                 ui.add_sized(
                     [time_width, 18.0],
-                    egui::Label::new(RichText::new(format_duration(dur.unwrap_or_default())).small().color(TEXT_DIM)),
+                    egui::Label::new(RichText::new(format_duration(dur.unwrap_or_default())).small().color(theme::text_dim())),
                 );
             });
         });
@@ -785,29 +805,30 @@ impl App {
             if vol.changed() && let Ok(audio) = &mut self.audio {
                 audio.set_volume(self.volume);
             }
-            ui.label(RichText::new("🔊").color(TEXT_DIM));
+            ui.label(RichText::new("🔊").color(theme::text_dim()));
         });
     }
 }
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.themes.tick(ctx);
         self.drain_messages(ctx);
         self.auto_advance(ctx);
         self.handle_keys(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let bar = || Frame::new().fill(PANEL).inner_margin(Margin::symmetric(16, 10));
-        let side = || Frame::new().fill(PANEL).inner_margin(Margin::same(14));
+        let bar = || Frame::new().fill(theme::panel()).inner_margin(Margin::symmetric(16, 10));
+        let side = || Frame::new().fill(theme::panel()).inner_margin(Margin::same(14));
 
-        egui::Panel::top("top").exact_size(TOP_BAR_HEIGHT).frame(bar().stroke(Stroke::new(1.0, STROKE))).show(ui, |ui| {
+        egui::Panel::top("top").exact_size(TOP_BAR_HEIGHT).frame(bar().stroke(Stroke::new(1.0, theme::stroke()))).show(ui, |ui| {
             self.top_bar(ui);
         });
 
         egui::Panel::bottom("player")
             .exact_size(PLAYER_HEIGHT)
-            .frame(bar().stroke(Stroke::new(1.0, STROKE)))
+            .frame(bar().stroke(Stroke::new(1.0, theme::stroke())))
             .show(ui, |ui| {
                 self.player_bar(ui);
             });
@@ -815,7 +836,7 @@ impl eframe::App for App {
         egui::Panel::left("library")
             .exact_size(LIBRARY_WIDTH)
             .resizable(false)
-            .frame(side().stroke(Stroke::new(1.0, STROKE)))
+            .frame(side().stroke(Stroke::new(1.0, theme::stroke())))
             .show(ui, |ui| {
                 self.library_panel.ui(ui, &mut self.library);
             });
@@ -823,16 +844,19 @@ impl eframe::App for App {
         egui::Panel::right("queue")
             .exact_size(QUEUE_WIDTH)
             .resizable(false)
-            .frame(side().stroke(Stroke::new(1.0, STROKE)))
+            .frame(side().stroke(Stroke::new(1.0, theme::stroke())))
             .show(ui, |ui| {
                 self.queue_panel(ui);
             });
 
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(BG).inner_margin(Margin::symmetric(24, 18)))
+            .frame(Frame::new().fill(theme::bg()).inner_margin(Margin::symmetric(24, 18)))
             .show(ui, |ui| {
                 self.results_panel(ui);
             });
+
+        self.theme_editor.show(ui.ctx(), &mut self.themes, &mut self.settings);
+        self.settings_store.update(&self.settings);
 
         // Keep the progress bar moving while audio plays.
         if matches!(&self.audio, Ok(a) if a.is_loaded() && !a.is_paused()) {

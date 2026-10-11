@@ -9,7 +9,7 @@ use eframe::egui::{
     Vec2, pos2, vec2,
 };
 
-use crate::theme::{ACCENT, RADIUS, SURFACE, SURFACE_HOVER, TEXT, TEXT_DIM};
+use crate::theme::{self, RADIUS};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
@@ -38,7 +38,7 @@ pub fn icon_button_at(ui: &mut Ui, rect: Rect, id: egui::Id, icon: Icon, color: 
 
 fn paint_icon_button(ui: &Ui, rect: Rect, response: &Response, icon: Icon, color: Color32) {
     if response.hovered() {
-        ui.painter().circle_filled(rect.center(), rect.width() * 0.5, SURFACE_HOVER);
+        ui.painter().circle_filled(rect.center(), rect.width() * 0.5, theme::surface_hover());
     }
     let size = rect.width() * 0.44;
     paint_icon(ui.painter(), rect.center(), size, icon, color);
@@ -154,9 +154,9 @@ pub fn toggle_row(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
     let track = Rect::from_min_size(pos2(rect.right() - 38.0, rect.center().y - 10.0), vec2(38.0, 20.0));
     let off_color = Color32::from_gray(0x44);
     let fill = Color32::from_rgb(
-        lerp_u8(off_color.r(), ACCENT.r(), t),
-        lerp_u8(off_color.g(), ACCENT.g(), t),
-        lerp_u8(off_color.b(), ACCENT.b(), t),
+        lerp_u8(off_color.r(), theme::accent().r(), t),
+        lerp_u8(off_color.g(), theme::accent().g(), t),
+        lerp_u8(off_color.b(), theme::accent().b(), t),
     );
     ui.painter().rect_filled(track, CornerRadius::same(10), fill);
     let knob_x = track.left() + 10.0 + t * (track.width() - 20.0);
@@ -166,7 +166,7 @@ pub fn toggle_row(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
         Align2::LEFT_CENTER,
         label,
         FontId::proportional(14.0),
-        TEXT,
+        theme::text(),
     );
     response
 }
@@ -179,22 +179,22 @@ fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
 pub fn nav_item(ui: &mut Ui, text: &str, trailing: Option<&str>, selected: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
     if selected || response.hovered() {
-        let fill = if selected { SURFACE_HOVER } else { SURFACE };
+        let fill = if selected { theme::surface_hover() } else { theme::surface() };
         ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), fill);
     }
     if selected {
         let bar = Rect::from_min_size(pos2(rect.left(), rect.top() + 8.0), vec2(3.0, rect.height() - 16.0));
-        ui.painter().rect_filled(bar, CornerRadius::same(2), ACCENT);
+        ui.painter().rect_filled(bar, CornerRadius::same(2), theme::accent());
     }
 
     let mut right = rect.right() - 10.0;
     if let Some(count) = trailing {
-        let galley = ui.painter().layout_no_wrap(count.to_owned(), FontId::proportional(12.0), TEXT_DIM);
+        let galley = ui.painter().layout_no_wrap(count.to_owned(), FontId::proportional(12.0), theme::text_dim());
         right -= galley.size().x;
-        ui.painter().galley(pos2(right, rect.center().y - galley.size().y * 0.5), galley, TEXT_DIM);
+        ui.painter().galley(pos2(right, rect.center().y - galley.size().y * 0.5), galley, theme::text_dim());
         right -= 8.0;
     }
-    let color = if selected { TEXT } else { Color32::from_gray(0xd0) };
+    let color = if selected { theme::text() } else { Color32::from_gray(0xd0) };
     paint_text(ui, pos2(rect.left() + 12.0, rect.center().y), right - rect.left() - 12.0, text, FontId::proportional(14.0), color, true);
     response
 }
@@ -223,8 +223,8 @@ pub fn cover(ui: &Ui, rect: Rect, texture: Option<&TextureHandle>, radius: u8) {
             egui::Image::new(texture).corner_radius(corner).paint_at(ui, rect);
         }
         None => {
-            ui.painter().rect_filled(rect, corner, SURFACE_HOVER);
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, "♪", FontId::proportional(rect.height() * 0.45), TEXT_DIM);
+            ui.painter().rect_filled(rect, corner, theme::surface_hover());
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, "♪", FontId::proportional(rect.height() * 0.45), theme::text_dim());
         }
     }
 }
@@ -277,7 +277,7 @@ pub fn track_row(ui: &mut Ui, data: &TrackRowData<'_>) -> RowResult {
     let hovered = ui.rect_contains_pointer(rect);
 
     if hovered || data.playing {
-        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), if hovered { SURFACE_HOVER } else { SURFACE });
+        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), if hovered { theme::surface_hover() } else { theme::surface() });
     }
 
     let cy = rect.center().y;
@@ -292,12 +292,12 @@ pub fn track_row(ui: &mut Ui, data: &TrackRowData<'_>) -> RowResult {
     if data.playing {
         for (i, h) in [10.0, 16.0, 12.0].into_iter().enumerate() {
             let bar = Rect::from_min_size(pos2(marker.left() + 4.0 + i as f32 * 6.0, marker.bottom() - 4.0 - h), vec2(3.5, h));
-            ui.painter().rect_filled(bar, CornerRadius::same(1), ACCENT);
+            ui.painter().rect_filled(bar, CornerRadius::same(1), theme::accent());
         }
     } else if hovered {
-        paint_icon(ui.painter(), marker.center(), 13.0, Icon::Play, TEXT);
+        paint_icon(ui.painter(), marker.center(), 13.0, Icon::Play, theme::text());
     } else {
-        ui.painter().text(marker.center(), Align2::CENTER_CENTER, (data.index + 1).to_string(), FontId::proportional(13.0), TEXT_DIM);
+        ui.painter().text(marker.center(), Align2::CENTER_CENTER, (data.index + 1).to_string(), FontId::proportional(13.0), theme::text_dim());
     }
 
     let art = Rect::from_min_size(pos2(rect.left() + 54.0, cy - 22.0), Vec2::splat(44.0));
@@ -305,9 +305,9 @@ pub fn track_row(ui: &mut Ui, data: &TrackRowData<'_>) -> RowResult {
 
     let text_x = art.right() + 14.0;
     let text_right = (if hovered || data.liked { plus_rect.left() } else { dur_rect.left() }) - 8.0;
-    let title_color = if data.playing { ACCENT } else { TEXT };
+    let title_color = if data.playing { theme::accent() } else { theme::text() };
     paint_text(ui, pos2(text_x, cy - 10.0), text_right - text_x, data.title, FontId::proportional(15.0), title_color, true);
-    paint_text(ui, pos2(text_x, cy + 11.0), text_right - text_x, data.artist, FontId::proportional(12.5), TEXT_DIM, true);
+    paint_text(ui, pos2(text_x, cy + 11.0), text_right - text_x, data.artist, FontId::proportional(12.5), theme::text_dim(), true);
 
     if let Some(d) = data.duration {
         ui.painter().text(
@@ -315,17 +315,17 @@ pub fn track_row(ui: &mut Ui, data: &TrackRowData<'_>) -> RowResult {
             Align2::RIGHT_CENTER,
             format_duration(d),
             FontId::proportional(13.0),
-            TEXT_DIM,
+            theme::text_dim(),
         );
     }
 
     let mut result = RowResult::default();
     if hovered {
-        let plus = icon_button_at(ui, plus_rect, id.with("plus"), Icon::Plus, TEXT_DIM);
+        let plus = icon_button_at(ui, plus_rect, id.with("plus"), Icon::Plus, theme::text_dim());
         result.enqueue = plus.on_hover_text("Add to queue").clicked();
     }
     if hovered || data.liked {
-        let (color, filled) = if data.liked { (ACCENT, true) } else { (TEXT_DIM, false) };
+        let (color, filled) = if data.liked { (theme::accent(), true) } else { (theme::text_dim(), false) };
         let heart = icon_button_at(ui, heart_rect, id.with("heart"), Icon::Heart { filled }, color);
         result.toggle_like = heart.on_hover_text(like_tooltip(data.liked)).clicked();
     }
@@ -387,7 +387,7 @@ pub fn queue_row(
     let hovered = ui.rect_contains_pointer(rect);
 
     if hovered || playing {
-        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), if hovered { SURFACE_HOVER } else { SURFACE });
+        ui.painter().rect_filled(rect, CornerRadius::same(RADIUS), if hovered { theme::surface_hover() } else { theme::surface() });
     }
 
     let cy = rect.center().y;
@@ -397,14 +397,14 @@ pub fn queue_row(
     let close = Rect::from_center_size(pos2(rect.right() - 22.0, cy), Vec2::splat(30.0));
     let text_x = art.right() + 10.0;
     let text_right = if hovered && !playing { close.left() - 4.0 } else { rect.right() - 10.0 };
-    let title_color = if playing { ACCENT } else { TEXT };
+    let title_color = if playing { theme::accent() } else { theme::text() };
     paint_text(ui, pos2(text_x, cy - 9.0), text_right - text_x, title, FontId::proportional(14.0), title_color, true);
-    paint_text(ui, pos2(text_x, cy + 9.0), text_right - text_x, artist, FontId::proportional(12.0), TEXT_DIM, true);
+    paint_text(ui, pos2(text_x, cy + 9.0), text_right - text_x, artist, FontId::proportional(12.0), theme::text_dim(), true);
 
     let mut result = QueueRowResult::default();
     // The playing track cannot be removed, so it gets no button.
     if hovered && !playing {
-        let button = icon_button_at(ui, close, id.with("close"), Icon::Close, TEXT_DIM);
+        let button = icon_button_at(ui, close, id.with("close"), Icon::Close, theme::text_dim());
         result.remove = button.on_hover_text("Remove from queue").clicked();
     }
     result.play = row.clicked() && !result.remove;

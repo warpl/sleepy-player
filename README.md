@@ -150,3 +150,21 @@ set `YTMUSIC_THUMBNAIL_BASE` to use another host, for example behind a proxy.
   the MSVC build tools). If it is missing the build still succeeds and warns, and only the
   `.exe` file's own icon is missing.
 
+## Themes
+
+Click **Theme** in the top bar. The app ships with Midnight, Daylight, Ocean, Aurora, Sunset,
+Graphite and Neon; switching fades between them. Choose **New theme** or **Duplicate** to
+make your own, edit any of the ten colors with live preview, and **Save**. Custom themes are
+JSON files in the `themes` folder of your config directory (`%APPDATA%\ytmusic\themes` on
+Windows), so you can also edit or share them by hand. **Copy JSON** and **Import a theme**
+move a theme through the clipboard. A minimal file looks like this (`danger`, `success`
+and `dark` are optional):
+
+```json
+{ "name": "Mint", "dark": true,
+  "colors": { "bg": "#0b1512", "panel": "#101d19", "surface": "#162824", "surface_hover": "#1e3630",
+              "stroke": "#25423b", "text": "#eafaf3", "text_dim": "#8fb5a8", "accent": "#4df0b0" } }
+```
+
+The selected theme and the animations switch are saved in `settings.json` next to it.
+

@@ -7,10 +7,13 @@
 // not open a terminal. Debug builds keep the console for log output.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod anim;
 mod app;
 mod audio;
 mod library_ui;
+mod settings;
 mod theme;
+mod theme_ui;
 mod thumbs;
 mod widgets;
 mod ytdlp;
@@ -64,7 +67,6 @@ fn main() -> eframe::Result {
         "YT Music",
         options,
         Box::new(|cc| {
-            theme::apply(&cc.egui_ctx);
             Ok(Box::new(app::App::new(cc.egui_ctx.clone())))
         }),
     )

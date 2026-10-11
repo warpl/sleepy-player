@@ -1,14 +1,12 @@
 //! Sidebar for Google sign-in and the synced library. It only draws state
 //! owned by [`Library`] and forwards clicks to it.
 
-use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText};
+use eframe::egui::{self, CornerRadius, Frame, Margin, RichText};
 use ytmusic_core::config::GoogleConfig;
 use ytmusic_core::library::{Auth, AuthState, Library, SyncState, View, now_unix};
 
-use crate::theme::{ACCENT, DANGER, SURFACE, TEXT_DIM};
+use crate::theme;
 use crate::widgets::{nav_item, toggle_row};
-
-const GREEN: Color32 = Color32::from_rgb(0x3f, 0xd1, 0x7a);
 
 #[derive(Default)]
 pub struct LibraryPanel {
@@ -27,7 +25,7 @@ impl LibraryPanel {
         ui.label(RichText::new("Library").size(18.0).strong());
         ui.add_space(8.0);
 
-        Frame::new().fill(SURFACE).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
+        Frame::new().fill(theme::surface()).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(12)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             match library.auth_state() {
                 AuthState::Unconfigured => self.setup_form(ui, library),
@@ -45,7 +43,7 @@ impl LibraryPanel {
 
         if let Some(message) = library.message() {
             ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new(message).small().color(DANGER)));
+            ui.add(egui::Label::new(RichText::new(message).small().color(theme::danger())));
         }
 
         ui.add_space(12.0);
@@ -63,7 +61,7 @@ impl LibraryPanel {
         ui.label(
             RichText::new("Paste the OAuth client from your Google Cloud project. The README has the steps.")
                 .small()
-                .color(TEXT_DIM),
+                .color(theme::text_dim()),
         );
         ui.add_space(6.0);
         ui.add(
@@ -82,11 +80,11 @@ impl LibraryPanel {
 
         let config = GoogleConfig::new(&self.client_id, &self.client_secret);
         if !self.client_id.trim().is_empty() && !config.is_plausible() {
-            ui.label(RichText::new("That does not look like a client ID.").small().color(DANGER));
+            ui.label(RichText::new("That does not look like a client ID.").small().color(theme::danger()));
         }
         ui.add_space(4.0);
-        let save = egui::Button::new(RichText::new("Save").strong().color(Color32::WHITE))
-            .fill(ACCENT)
+        let save = egui::Button::new(RichText::new("Save").strong().color(theme::on_accent()))
+            .fill(theme::accent())
             .min_size(egui::vec2(ui.available_width(), 32.0));
         if ui.add_enabled(config.is_plausible(), save).clicked() {
             match config.save() {
@@ -99,15 +97,15 @@ impl LibraryPanel {
             }
         }
         if let Some(error) = &self.config_error {
-            ui.label(RichText::new(error).small().color(DANGER));
+            ui.label(RichText::new(error).small().color(theme::danger()));
         }
     }
 
     fn signed_out(&mut self, ui: &mut egui::Ui, library: &mut Library) {
-        ui.label(RichText::new("Sign in to see your playlists and liked songs.").color(TEXT_DIM));
+        ui.label(RichText::new("Sign in to see your playlists and liked songs.").color(theme::text_dim()));
         ui.add_space(6.0);
-        let button = egui::Button::new(RichText::new("Sign in with Google").strong().color(Color32::WHITE))
-            .fill(ACCENT)
+        let button = egui::Button::new(RichText::new("Sign in with Google").strong().color(theme::on_accent()))
+            .fill(theme::accent())
             .min_size(egui::vec2(ui.available_width(), 34.0));
         if ui.add(button).clicked() {
             library.sign_in();
@@ -121,7 +119,7 @@ impl LibraryPanel {
         });
         if let Some(url) = library.sign_in_url().map(str::to_owned) {
             ui.add_space(4.0);
-            ui.label(RichText::new("Browser did not open? Copy this link:").small().color(TEXT_DIM));
+            ui.label(RichText::new("Browser did not open? Copy this link:").small().color(theme::text_dim()));
             let mut shown: &str = &url;
             ui.add(egui::TextEdit::singleline(&mut shown).desired_width(f32::INFINITY));
         }
@@ -135,25 +133,25 @@ impl LibraryPanel {
         let syncing = library.sync_state() == SyncState::Syncing;
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new("●").color(GREEN));
+            ui.label(RichText::new("●").color(theme::success()));
             ui.label(RichText::new("Signed in").strong());
         });
         if syncing {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new("Syncing…").small().color(TEXT_DIM));
+                ui.label(RichText::new("Syncing…").small().color(theme::text_dim()));
             });
         } else {
             let text = match library.snapshot().last_synced {
                 Some(then) => format!("Last synced {}", format_ago(now_unix(), then)),
                 None => "Not synced yet".to_owned(),
             };
-            ui.label(RichText::new(text).small().color(TEXT_DIM));
+            ui.label(RichText::new(text).small().color(theme::text_dim()));
         }
         if !library.can_like() {
             ui.add_space(2.0);
             ui.label(
-                RichText::new("Liking is off. Sign out and sign in again to allow it.").small().color(TEXT_DIM),
+                RichText::new("Liking is off. Sign out and sign in again to allow it.").small().color(theme::text_dim()),
             );
         }
 
@@ -174,7 +172,7 @@ impl LibraryPanel {
         let snapshot = library.snapshot();
 
         if snapshot.playlists.is_empty() && snapshot.liked_count == 0 && snapshot.subscriptions.is_empty() {
-            ui.label(RichText::new("Nothing synced yet.").color(TEXT_DIM));
+            ui.label(RichText::new("Nothing synced yet.").color(theme::text_dim()));
             return;
         }
 
@@ -188,7 +186,7 @@ impl LibraryPanel {
 
             if !snapshot.playlists.is_empty() {
                 ui.add_space(12.0);
-                ui.label(RichText::new("PLAYLISTS").small().strong().color(TEXT_DIM));
+                ui.label(RichText::new("PLAYLISTS").small().strong().color(theme::text_dim()));
                 ui.add_space(2.0);
                 for playlist in &snapshot.playlists {
                     let selected = matches!(&view, View::Playlist(id) if *id == playlist.id);
@@ -205,11 +203,11 @@ impl LibraryPanel {
                     RichText::new(format!("SUBSCRIPTIONS ({})", snapshot.subscriptions.len()))
                         .small()
                         .strong()
-                        .color(TEXT_DIM),
+                        .color(theme::text_dim()),
                 )
                 .show(ui, |ui| {
                     for channel in &snapshot.subscriptions {
-                        ui.add(egui::Label::new(RichText::new(&channel.title).color(TEXT_DIM)).truncate());
+                        ui.add(egui::Label::new(RichText::new(&channel.title).color(theme::text_dim())).truncate());
                     }
                 });
             }
