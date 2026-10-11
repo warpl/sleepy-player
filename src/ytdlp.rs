@@ -24,8 +24,22 @@ fn ytdlp_bin() -> String {
     std::env::var("YTDLP").unwrap_or_else(|_| "yt-dlp".to_owned())
 }
 
+/// A `yt-dlp` command that does not flash a console window on Windows, where
+/// this app has no console of its own.
+fn command() -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut command = Command::new(ytdlp_bin());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 fn run(args: &[&str]) -> Result<String, String> {
-    let output = Command::new(ytdlp_bin())
+    let output = command()
         .args(["--no-warnings", "--no-color"])
         .args(args)
         .output()

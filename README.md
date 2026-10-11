@@ -134,3 +134,19 @@ cargo run --example seed_demo -- /path/to/library.db
 Point the app at it by launching with `XDG_CACHE_HOME` set to a directory containing
 `ytmusic/library.db` (Linux). Album art comes from `https://i.ytimg.com/vi/<id>/mqdefault.jpg`;
 set `YTMUSIC_THUMBNAIL_BASE` to use another host, for example behind a proxy.
+
+## Windows: no console window, and the app icon
+
+- A **release** build on Windows is a GUI program: double-click `target\release\ytmusic.exe`
+  (or a shortcut to it) and no terminal opens, and `yt-dlp` runs without flashing windows.
+  `cargo run --release` is started from a terminal, so that terminal stays open; debug
+  builds (`cargo run`) keep the console for log output.
+- With no console, a crash would be invisible, so panics are also appended to
+  `crash.log` in the cache directory (`%LOCALAPPDATA%\ytmusic\crash.log` on Windows).
+- The icon is drawn by `assets/make_icon.py` (needs Pillow). Run `python3 assets/make_icon.py`
+  after editing it. The 128 px PNG is the window icon (X11 silently drops 256 px icons);
+  `assets/icon.ico` (16 to 256 px) is embedded in the `.exe` by `build.rs` using the
+  `winresource` crate, which needs the Windows SDK resource compiler (`rc.exe`, installed with
+  the MSVC build tools). If it is missing the build still succeeds and warns, and only the
+  `.exe` file's own icon is missing.
+
