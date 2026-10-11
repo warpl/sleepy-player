@@ -83,7 +83,10 @@ Liking writes to your account, so the app asks for the broader
 - Add that scope under **Data Access** in your Google Cloud project.
 - If you signed in with an older version of the app, the sidebar says "Liking is off".
   **Sign out** and **sign in again** once to grant it.
-- Each like or unlike costs 50 of your 10,000 daily API quota units.
+- Each like or unlike costs 51 of your 10,000 daily API quota units: 50 for the change and
+  1 to ask YouTube afterwards whether it really took effect.
+- YouTube Music may take a minute to show a change, and phones cache the list: pull to
+  refresh. To check YouTube itself, open youtube.com/playlist?list=LL in a browser.
 - Liking is optimistic: the heart changes at once and is put back, with a message, if
   YouTube rejects the request.
 

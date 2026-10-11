@@ -396,7 +396,19 @@ impl Library {
         let notifier = self.notifier.clone();
         self.rt.spawn(async move {
             let rating = if liked { Rating::Like } else { Rating::None };
-            match client.rate(&track.video_id, rating).await {
+            let applied = async {
+                client.rate(&track.video_id, rating).await?;
+                // YouTube answers 204 even when nothing changed, so ask what it
+                // actually has. A failed check is not a failed like.
+                match client.get_rating(&track.video_id).await {
+                    Ok(actual) if actual != rating => Err(ApiError::Malformed(format!(
+                        "YouTube accepted the request but the rating is still \"{}\"",
+                        if actual == Rating::Like { "liked" } else { "not liked" }
+                    ))),
+                    _ => Ok(()),
+                }
+            };
+            match applied.await {
                 Ok(()) => {
                     let id = track.video_id.clone();
                     let saved = if liked {
@@ -608,6 +620,7 @@ fn like_error_message(error: &ApiError) -> String {
         ApiError::Forbidden(reason) if reason.contains("insufficientPermissions") => NEEDS_WRITE_ACCESS.to_owned(),
         ApiError::QuotaExceeded => "YouTube's daily quota is used up; try again tomorrow.".to_owned(),
         ApiError::Auth(_) => "Your Google sign-in expired. Please sign in again.".to_owned(),
+        ApiError::Malformed(detail) => format!("Could not update the like: {detail}. Try again in a moment."),
         other => format!("Could not update the like: {other}"),
     }
 }

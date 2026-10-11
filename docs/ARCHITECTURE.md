@@ -74,7 +74,7 @@ app                    browser                 Google
 | `playlist_tracks` | `playlistItems` + `videos` (durations, category) | ~2 per 50 |
 | `liked_videos` / `liked_music` | `channels` -> likes playlist -> `playlistItems` + `videos` | ~2 per 50 |
 | `subscriptions` | `subscriptions?mine=true` | 1 per 50 |
-| `rate` (like / unlike) | `videos/rate` (POST) | 50 |
+| `rate` (like / unlike) | `videos/rate` (POST), then `videos/getRating` to confirm | 51 |
 | `search_music` | `search` + `videos` | 101 |
 
 The default daily quota is 10,000 units. Quota errors are reported as
@@ -104,8 +104,10 @@ repaint callback wakes egui when results arrive.
 - The cached library is shown immediately, signed in or not.
 - **Music only** (default on) filters every list, search and count in SQL to videos whose
   category is Music or not yet known. `set_music_only` refreshes the open list.
-- `set_liked` updates the heart at once, calls `videos/rate`, then records the change in
-  the cache; on failure the heart is restored and the reason shown. A read-only token
+- `set_liked` updates the heart at once, calls `videos/rate`, asks `videos/getRating` whether
+  YouTube really applied it (the API answers 204 either way), then records the change in
+  the cache; on failure, or if the rating did not change, the heart is restored and the
+  reason shown. A read-only token
   gets an explanation instead of a request.
 - At startup a signed-in library is re-synced only if the last sync is over 30
   minutes old, to spare the daily quota.

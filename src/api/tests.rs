@@ -307,6 +307,23 @@ async fn signed_out_clients_fail_before_touching_the_network() {
 }
 
 #[tokio::test]
+async fn get_rating_reports_like_none_and_unknown_videos() {
+    let api = MockServer::start(|req| match req.query("id").as_deref() {
+        Some("liked") => (200, r#"{"items":[{"videoId":"liked","rating":"like"}]}"#.into()),
+        Some("plain") => (200, r#"{"items":[{"videoId":"plain","rating":"none"}]}"#.into()),
+        Some("disliked") => (200, r#"{"items":[{"videoId":"disliked","rating":"dislike"}]}"#.into()),
+        _ => (200, r#"{"items":[]}"#.into()),
+    })
+    .await;
+    let client = client_for(&api, None, "tok");
+    assert_eq!(client.get_rating("liked").await.unwrap(), Rating::Like);
+    assert_eq!(client.get_rating("plain").await.unwrap(), Rating::None);
+    assert_eq!(client.get_rating("disliked").await.unwrap(), Rating::None);
+    assert!(matches!(client.get_rating("gone").await, Err(ApiError::NotFound)));
+    assert_eq!(endpoint(&api.requests()[0]), "videos/getRating");
+}
+
+#[tokio::test]
 async fn rate_posts_the_video_and_rating() {
     let api = MockServer::start(|_| (204, String::new())).await;
     let client = client_for(&api, None, "tok");

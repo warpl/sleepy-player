@@ -57,7 +57,9 @@ fn item(video: &str, title: &str) -> String {
 
 /// A fake account: playlists PL1 ("One") and PL2 ("Two"), one like, one subscription.
 fn library_handler() -> impl Fn(&Recorded) -> (u16, String) + Send + Sync + 'static {
-    |req| match endpoint(req) {
+    // Ratings the fake YouTube holds; "v3" starts out liked, like in the playlist above.
+    let liked = Arc::new(Mutex::new(std::collections::HashSet::from(["v3".to_owned()])));
+    move |req| match endpoint(req) {
         "playlists" => (
             200,
             r#"{"items":[{"id":"PL1","snippet":{"title":"One"},"contentDetails":{"itemCount":1}},
@@ -85,7 +87,20 @@ fn library_handler() -> impl Fn(&Recorded) -> (u16, String) + Send + Sync + 'sta
                 .collect();
             (200, format!(r#"{{"items":[{}]}}"#, items.join(",")))
         }
-        "videos/rate" => (204, String::new()),
+        "videos/rate" => {
+            let id = req.query("id").unwrap_or_default();
+            if req.query("rating").as_deref() == Some("like") {
+                liked.lock().unwrap().insert(id);
+            } else {
+                liked.lock().unwrap().remove(&id);
+            }
+            (204, String::new())
+        }
+        "videos/getRating" => {
+            let id = req.query("id").unwrap_or_default();
+            let rating = if liked.lock().unwrap().contains(&id) { "like" } else { "none" };
+            (200, format!(r#"{{"items":[{{"videoId":"{id}","rating":"{rating}"}}]}}"#))
+        }
         "channels" => (200, r#"{"items":[{"contentDetails":{"relatedPlaylists":{"likes":"LL"}}}]}"#.into()),
         "subscriptions" => (200, r#"{"items":[{"snippet":{"title":"Artist","resourceId":{"channelId":"UC1"}}}]}"#.into()),
         _ => (404, "{}".into()),
@@ -501,4 +516,48 @@ async fn liking_requires_being_signed_in() {
     lib.set_liked(track("v1", "Song One"), true);
     assert!(lib.message().unwrap().contains("Sign in"));
     assert!(!lib.is_liked("v1"));
+}
+
+#[tokio::test]
+async fn a_like_youtube_does_not_actually_apply_is_reverted_and_reported() {
+    // The fake accepts the request (204) but keeps reporting "none".
+    let base = library_handler();
+    let handler = move |req: &Recorded| {
+        if endpoint(req) == "videos/getRating" {
+            let id = req.query("id").unwrap_or_default();
+            (200, format!(r#"{{"items":[{{"videoId":"{id}","rating":"none"}}]}}"#))
+        } else {
+            base(req)
+        }
+    };
+    let (mut lib, _api, _token_server, _store, cache) = synced_with(handler, valid_token()).await;
+    pump(&mut lib, |l| l.can_like()).await;
+
+    lib.set_liked(track("v1", "Song One"), true);
+    assert!(lib.is_liked("v1"), "optimistic update first");
+    pump(&mut lib, |l| !l.is_liked("v1") && l.message().is_some()).await;
+
+    assert!(lib.message().unwrap().contains("still \"not liked\""), "got {:?}", lib.message());
+    assert_eq!(lib.snapshot().liked_count, 1);
+    assert_eq!(cache.run(|c| c.liked_count()).await.unwrap(), 1, "nothing was saved");
+}
+
+#[tokio::test]
+async fn like_unlike_like_again_round_trips_with_confirmation() {
+    let (mut lib, api, ..) = synced_library().await;
+    pump(&mut lib, |l| l.can_like()).await;
+    let ratings = |api: &MockServer| {
+        rate_requests(api).iter().map(|r| r.query("rating").unwrap()).collect::<Vec<_>>()
+    };
+
+    lib.set_liked(track("v3", "Liked Song"), false);
+    pump(&mut lib, |l| !l.is_liked("v3") && ratings(&api).len() == 1 && l.snapshot().liked_count == 0).await;
+    lib.set_liked(track("v3", "Liked Song"), true);
+    pump(&mut lib, |l| l.is_liked("v3") && ratings(&api).len() == 2 && l.snapshot().liked_count == 1).await;
+
+    assert_eq!(ratings(&api), ["none", "like"]);
+    assert!(lib.message().is_none());
+    // Each change was confirmed with a getRating call.
+    let confirmations = api.requests().iter().filter(|r| endpoint(r) == "videos/getRating").count();
+    assert_eq!(confirmations, 2);
 }

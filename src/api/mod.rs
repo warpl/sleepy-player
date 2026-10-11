@@ -11,7 +11,7 @@
 //! | Liked songs                 | yes, as the "liked videos" playlist; see below     |
 //! | Subscribed artists/channels | yes (`subscriptions`)                              |
 //! | Search                      | yes (`search_music`), 100 quota units per call     |
-//! | Like / unlike a song        | yes (`rate`), needs the `youtube` scope, 50 units  |
+//! | Like / unlike a song        | yes (`rate`), needs the `youtube` scope, 51 units  |
 //! | Watch / play history        | not exposed by the API (removed in 2016)           |
 //! | Saved albums, YTM mixes     | not exposed                                        |
 //! | Song / artist radio         | not exposed (`relatedToVideoId` was removed)       |
@@ -214,6 +214,23 @@ impl YtMusicClient {
         self.request(Method::POST, "videos/rate", &[("id", video_id), ("rating", rating.as_str())])
             .await
             .map(|_| ())
+    }
+
+    /// The signed-in user's current rating of a video: [`Rating::Like`], or
+    /// [`Rating::None`] for no rating (dislikes count as none here). Costs 1
+    /// quota unit; used to confirm that a like really took effect.
+    pub async fn get_rating(&self, video_id: &str) -> Result<Rating, ApiError> {
+        #[derive(Deserialize)]
+        struct Item {
+            #[serde(default)]
+            rating: String,
+        }
+        let page: Page<Item> = self.get_json("videos/getRating", &[("id", video_id)]).await?;
+        match page.items.into_iter().next() {
+            Some(item) if item.rating == "like" => Ok(Rating::Like),
+            Some(_) => Ok(Rating::None),
+            None => Err(ApiError::NotFound),
+        }
     }
 
     // ---- internals ------------------------------------------------------
