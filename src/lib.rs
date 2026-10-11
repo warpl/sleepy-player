@@ -1,0 +1,21 @@
+//! Account, library, cache and playback-queue logic for the YT Music client.
+//!
+//! The desktop UI (`main.rs`) is a thin consumer of this crate. Everything
+//! here is UI-agnostic and talks to Google only through documented, public
+//! interfaces: OAuth 2.0 for installed apps and the YouTube Data API v3.
+//!
+//! Module map:
+//! - [`auth`]: loopback OAuth flow with PKCE, token refresh, credential storage
+//! - [`api`]: [`api::YtMusicClient`], typed access to the signed-in user's library
+//! - [`models`]: plain data types shared by every layer
+//! - [`cache`]: SQLite mirror of the library for instant, offline-capable startup
+//! - [`player`]: queue, prefetch policy and the async playback worker
+
+pub mod api;
+pub mod auth;
+pub mod cache;
+pub mod models;
+pub mod player;
+
+#[cfg(test)]
+pub(crate) mod testutil;

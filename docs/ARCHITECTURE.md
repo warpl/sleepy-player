@@ -1,0 +1,139 @@
+# Architecture
+
+## Module tree
+
+```
+src/
+  lib.rs            crate `ytmusic_core`
+  models.rs         Playlist, Track, Channel, Privacy
+  auth/
+    mod.rs          AuthError, Google Cloud setup checklist
+    oauth.rs        OAuthConfig, OAuthClient (auth URL, code exchange, refresh, revoke), TokenSet
+    pkce.rs         PKCE verifier / S256 challenge, random state
+    loopback.rs     one-shot 127.0.0.1 listener for the redirect
+    flow.rs         login(): bind -> consent URL -> wait for code -> exchange
+    store.rs        TokenStore: KeyringStore, FileStore (0600), MemoryStore, FallbackStore
+    token.rs        TokenManager: lazy load, refresh before expiry, single-flight, sign-out
+  api/
+    mod.rs          YtMusicClient, ApiError (quota, 401 retry, backoff, pagination)
+    parse.rs        Data API wire types -> models, ISO 8601 durations
+  cache/
+    mod.rs          Cache (SQLite, versioned schema), CacheHandle (async wrapper)
+    sync.rs         sync_library(): API -> cache with per-resource failure isolation
+  player/
+    mod.rs          PlaybackBackend trait, Command / Event, spawn()
+    queue.rs        Queue with repeat modes
+    prefetch.rs     PrefetchTrigger (80 % rule)
+    worker.rs       the worker loop
+  main.rs, app.rs, audio.rs, ytdlp.rs    existing egui + yt-dlp player (unchanged)
+examples/login_sync.rs                   sign in, sync, print the cache
+```
+
+## Authentication
+
+```
+app                    browser                 Google
+ | bind 127.0.0.1:0       |                       |
+ | open consent URL ----->| (client_id, S256 challenge, state, offline) ->|
+ |                        |<----------- redirect to 127.0.0.1:port/callback?code&state
+ |<-- GET /callback ------|                       |
+ | POST /token (code + code_verifier) ----------->|
+ |<-------------------- access + refresh token ---|
+```
+
+- The listener only accepts `GET /callback` with the expected `state` and a
+  `Host` header of `127.0.0.1:<port>`; anything else gets a 404 and is ignored,
+  so a stray request cannot abort or hijack the sign-in.
+- `TokenManager::access_token()` refreshes 60 s before expiry. All refreshes take
+  one lock, so concurrent callers cause a single request. The API client calls
+  `refresh_after_rejection` after a 401, which reuses a token another task has
+  already renewed.
+- `invalid_grant` on refresh clears the stored tokens and returns
+  `AuthError::ReauthRequired`. Network errors keep them.
+- Apps in "Testing" status get refresh tokens that expire after 7 days. Publish the
+  consent screen to avoid that.
+- The token file is protected by permissions only (not encrypted). The OS keyring is
+  preferred when available.
+
+## Library data
+
+`YtMusicClient` uses the official YouTube Data API v3 (`https://www.googleapis.com/youtube/v3`).
+
+| Call | Endpoint | Quota |
+|---|---|---|
+| `my_playlists` | `playlists?mine=true` | 1 per 50 |
+| `playlist_tracks` | `playlistItems` + `videos` (durations, category) | ~2 per 50 |
+| `liked_videos` / `liked_music` | `channels` -> likes playlist -> `playlistItems` + `videos` | ~2 per 50 |
+| `subscriptions` | `subscriptions?mine=true` | 1 per 50 |
+| `search_music` | `search` + `videos` | 101 |
+
+The default daily quota is 10,000 units. Quota errors are reported as
+`ApiError::QuotaExceeded` and are never retried.
+
+### Not available, and why InnerTube is not used
+
+The Data API does not expose watch history, playlists saved from other people,
+saved albums, YouTube Music mixes or radio. The only way to get them is YouTube
+Music's private "InnerTube" endpoints with a signed-in account (a cookie-derived
+`SAPISIDHASH` header or an impersonated client token). Those endpoints are not a
+public interface, using them from a third-party client violates Google's terms and
+puts the account at risk, and they change without notice. This project does not
+implement that path. Stream URLs are likewise out of scope: the player core never
+asks YouTube for audio itself.
+
+## Cache
+
+SQLite (`rusqlite`, bundled), WAL mode, schema version in `PRAGMA user_version`
+(a database from a newer build is refused instead of corrupted).
+
+```
+playlists(id, title, description, thumbnail_url, item_count, privacy, sort_order)
+tracks(video_id, title, artist, duration_ms, thumbnail_url, category_id)
+playlist_tracks(playlist_id -> playlists ON DELETE CASCADE, position, video_id -> tracks)
+liked_tracks(position, video_id -> tracks)
+subscriptions(position, id, title, thumbnail_url)
+sync_state(resource, synced_at)
+```
+
+Writes are one transaction per resource and orphaned tracks are pruned in the same
+transaction. If one playlist fails to sync, its previous contents stay. Library
+search (`Cache::search_tracks`) is offline and requires every word to match title or
+artist; `LIKE` wildcards in the query are escaped.
+
+## Player
+
+`player::spawn` starts a worker thread with a current-thread Tokio runtime and
+returns a `Player { handle, events, thread }`. The UI sends `Command`s through the
+cloneable `PlayerHandle` (non-blocking, usable from an egui frame) and drains
+`Event`s from a `tokio::sync::mpsc::Receiver`. A `CancellationToken` stops the
+worker and drops the backend.
+
+**Prefetch.** Every tick (250 ms by default) the worker asks `PrefetchTrigger`
+whether the current track passed 80 % of its duration. If so it calls
+`PlaybackBackend::prefetch(next)` exactly once for that (current, next) pair and
+emits `Event::Prefetching`. Gapless output needs a backend that buffers or decodes
+the next track on that signal and starts it instantly on `load`.
+
+**Failure handling.** A track that fails to load is reported as `Event::Error` and
+skipped; if every track fails in a row, playback stops rather than looping.
+
+### The remaining seam: a `PlaybackBackend`
+
+No audio backend is wired up yet. Where the audio comes from is a decision for the
+application, and it has to be one the terms of service allow.
+
+## OS integration and presence (design, not yet built)
+
+Both attach to the player's `Event` stream and `PlayerHandle`; neither needs changes
+to the player core.
+
+- **Media keys / now playing.** Use the `souvlaki` crate (MPRIS on Linux, SMTC on
+  Windows). Create the controls on the UI thread, forward its callbacks
+  (`Play`, `Pause`, `Toggle`, `Next`, `Previous`, `SetPosition`) as `Command`s, and
+  push `TrackChanged`, `State` and throttled `Progress` events back as metadata and
+  playback status. On Linux, enable the crate's `zbus` backend to avoid `libdbus`.
+  Desktop notifications can use `notify-rust` on `TrackChanged`.
+- **Discord Rich Presence.** Optional, off by default. Use `discord-rich-presence`
+  in a small task that reads `TrackChanged` / `State` and sets the activity
+  (title, artist, start timestamp). It must treat "Discord not running" as normal
+  and retry quietly.

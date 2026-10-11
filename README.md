@@ -36,3 +36,44 @@ cargo run --release
 - YouTube's terms of service restrict downloading and streaming content outside
   the official app. This player is intended for personal use; use it with that in
   mind.
+
+## Google account, library and cache (`ytmusic_core`)
+
+The `ytmusic_core` library (in `src/`) adds Google sign-in and a local mirror of
+your YouTube library. It is separate from the yt-dlp player above and is not wired
+into the UI yet. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
+
+- **Sign-in:** OAuth 2.0 loopback flow with PKCE, automatic token refresh, tokens
+  stored in the OS keyring (Secret Service / Windows Credential Manager) with a
+  `0600` file fallback.
+- **Library:** playlists you created, liked videos, subscriptions and search via the
+  official YouTube Data API v3.
+- **Cache:** SQLite, so the library loads instantly and offline.
+- **Player core:** queue, repeat modes, 80 % prefetch trigger and an async worker
+  driven by `tokio::sync::mpsc` channels. Audio output plugs in through the
+  `PlaybackBackend` trait.
+
+### Try it
+
+1. In the [Google Cloud Console](https://console.cloud.google.com/) create a project
+   and enable **YouTube Data API v3**.
+2. Configure the OAuth consent screen and add your account as a test user.
+3. Create an **OAuth client ID** of type **Desktop app**.
+4. Run:
+
+```sh
+YTMUSIC_CLIENT_ID=<id>.apps.googleusercontent.com \
+YTMUSIC_CLIENT_SECRET=<secret> \
+cargo run --example login_sync
+```
+
+Build without the OS keyring (file storage only) using
+`cargo build --no-default-features`.
+
+### What the official API cannot do
+
+Watch history, playlists saved from other people, saved albums, YouTube Music mixes
+and song/artist radio are not available through the YouTube Data API. "Liked songs"
+is the liked-videos playlist filtered to the Music category. The client does not use
+YouTube Music's private InnerTube endpoints; see the architecture notes for why.
+
