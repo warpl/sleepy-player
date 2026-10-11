@@ -321,6 +321,8 @@ async fn rate_posts_the_video_and_rating() {
     assert_eq!(reqs[0].query("id").as_deref(), Some("vid1"));
     assert_eq!(reqs[0].query("rating").as_deref(), Some("like"));
     assert_eq!(reqs[0].header("authorization"), Some("Bearer tok"));
+    // Google answers 411 "Length Required" to a bodiless POST without this header.
+    assert_eq!(reqs[0].header("content-length"), Some("0"));
     assert_eq!(reqs[1].query("rating").as_deref(), Some("none"));
 }
 
@@ -369,4 +371,13 @@ async fn connections_that_keep_dropping_give_up_with_a_network_error() {
     let api = MockServer::start_dropping(10, |_| (200, "{}".into())).await;
     let err = client_for(&api, None, "tok").rate("v", Rating::Like).await.unwrap_err();
     assert!(matches!(err, ApiError::Network(_)), "got {err:?}");
+}
+
+#[tokio::test]
+async fn http_errors_without_a_json_body_still_say_what_happened() {
+    let api = MockServer::start(|_| (411, "<html>Length Required</html>".into())).await;
+    match client_for(&api, None, "tok").my_playlists().await.unwrap_err() {
+        ApiError::Http { status: 411, message } => assert_eq!(message, "Length Required"),
+        other => panic!("got {other:?}"),
+    }
 }

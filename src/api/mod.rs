@@ -285,13 +285,13 @@ impl YtMusicClient {
         let mut attempt = 0;
 
         loop {
-            let response = self
-                .http
-                .request(method.clone(), &url)
-                .bearer_auth(&token)
-                .query(query)
-                .send()
-                .await;
+            let mut builder = self.http.request(method.clone(), &url).bearer_auth(&token).query(query);
+            if method == Method::POST {
+                // Our POSTs carry their data in the query string. Google answers
+                // a POST without a Content-Length header with 411 "Length Required".
+                builder = builder.header(reqwest::header::CONTENT_LENGTH, 0);
+            }
+            let response = builder.send().await;
 
             let response = match response {
                 Ok(r) => r,
@@ -346,7 +346,15 @@ fn classify_error(status: StatusCode, body: &str) -> ApiError {
             ApiError::QuotaExceeded
         }
         StatusCode::FORBIDDEN => ApiError::Forbidden(if reason.is_empty() { message } else { format!("{reason}: {message}") }),
-        _ => ApiError::Http { status: status.as_u16(), message },
+        _ => {
+            // Non-JSON replies (proxies, front ends) have no message of their own.
+            let message = if message.is_empty() {
+                status.canonical_reason().unwrap_or("no details").to_owned()
+            } else {
+                message
+            };
+            ApiError::Http { status: status.as_u16(), message }
+        }
     }
 }
 
