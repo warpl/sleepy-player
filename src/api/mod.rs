@@ -171,13 +171,30 @@ impl YtMusicClient {
         let channels: Page<ChannelDto> = self
             .get_json("channels", &[("part", "contentDetails"), ("mine", "true")])
             .await?;
-        let Some(likes) = channels.items.into_iter().next().and_then(ChannelDto::likes_playlist_id) else {
-            return Ok(Vec::new());
-        };
-        match self.playlist_tracks(&likes).await {
-            // An account that never liked anything may have no such playlist.
+        if let Some(likes) = channels.items.into_iter().next().and_then(ChannelDto::likes_playlist_id) {
+            match self.playlist_tracks(&likes).await {
+                Ok(tracks) => return Ok(tracks),
+                // Fall through to the direct query below.
+                Err(ApiError::NotFound(_)) => {}
+                Err(other) => return Err(other),
+            }
+        }
+        // A Google account without a YouTube channel has no likes playlist to
+        // find through its channel, yet its likes exist. Ask for them directly.
+        self.rated_videos().await
+    }
+
+    /// The videos the signed-in user has rated "like", newest first. Unlike
+    /// the likes playlist this needs no channel, and the answer already
+    /// carries durations and categories. Costs 1 quota unit per 50 videos.
+    async fn rated_videos(&self) -> Result<Vec<Track>, ApiError> {
+        match self
+            .get_all::<VideoDto>("videos", &[("part", "snippet,contentDetails"), ("myRating", "like")])
+            .await
+        {
+            Ok(items) => Ok(items.into_iter().filter_map(VideoDto::into_track).collect()),
             Err(ApiError::NotFound(_)) => Ok(Vec::new()),
-            other => other,
+            Err(other) => Err(other),
         }
     }
 
@@ -189,9 +206,15 @@ impl YtMusicClient {
 
     /// Channels the user subscribes to (artists included).
     pub async fn subscriptions(&self) -> Result<Vec<Channel>, ApiError> {
-        let items: Vec<SubscriptionDto> = self
+        let items: Vec<SubscriptionDto> = match self
             .get_all("subscriptions", &[("part", "snippet"), ("mine", "true"), ("order", "alphabetical")])
-            .await?;
+            .await
+        {
+            Ok(items) => items,
+            // No channel, no subscriptions (see `my_playlists`).
+            Err(ApiError::NotFound(_)) => Vec::new(),
+            Err(other) => return Err(other),
+        };
         Ok(items.into_iter().filter_map(SubscriptionDto::into_channel).collect())
     }
 

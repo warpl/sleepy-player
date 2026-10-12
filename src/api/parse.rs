@@ -147,11 +147,34 @@ pub(crate) struct VideoDto {
 struct VideoSnippet {
     #[serde(rename = "categoryId")]
     category_id: Option<String>,
+    #[serde(default)]
+    title: String,
+    #[serde(default, rename = "channelTitle")]
+    channel_title: Option<String>,
+    #[serde(default)]
+    thumbnails: Thumbnails,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct VideoContentDetails {
     duration: Option<String>,
+}
+
+impl VideoDto {
+    /// A full track from a `videos` entry, which (unlike a playlist item)
+    /// carries its own duration and category.
+    pub fn into_track(self) -> Option<Track> {
+        let duration = self.content_details.duration.as_deref().and_then(parse_iso8601_duration);
+        let artist = self.snippet.channel_title.as_deref().map(clean_artist)?;
+        Some(Track {
+            video_id: self.id,
+            title: self.snippet.title,
+            artist,
+            duration,
+            thumbnail_url: self.snippet.thumbnails.best(),
+            category_id: self.snippet.category_id,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -366,3 +366,40 @@ async fn cancelled_syncs_stop_before_any_request() {
     assert!(matches!(err, SyncError::Cancelled));
     assert!(api.requests().is_empty());
 }
+
+#[tokio::test]
+async fn an_account_without_a_channel_still_syncs_its_likes() {
+    // What YouTube answers for a Google account that never made a channel:
+    // no channel, "channel not found" for playlists and subscriptions, yet the
+    // account's likes are reachable with myRating=like.
+    let api = MockServer::start(|req| match endpoint(req) {
+        "channels" => (200, r#"{"items":[]}"#.into()),
+        "playlists" | "subscriptions" => {
+            (404, r#"{"error":{"code":404,"message":"Channel not found.","errors":[{"reason":"channelNotFound"}]}}"#.into())
+        }
+        "videos" => {
+            assert_eq!(req.query("myRating").as_deref(), Some("like"));
+            (
+                200,
+                r#"{"items":[
+                    {"id":"v1","snippet":{"title":"Avenir","channelTitle":"Rowjay Cob","categoryId":"10",
+                                          "thumbnails":{"medium":{"url":"t1"}}},"contentDetails":{"duration":"PT2M46S"}},
+                    {"id":"v2","snippet":{"title":"Vlog","channelTitle":"Someone","categoryId":"22"},"contentDetails":{"duration":"PT5M"}}]}"#
+                    .into(),
+            )
+        }
+        other => panic!("unexpected request {other}"),
+    })
+    .await;
+    let cache = CacheHandle::new(cache());
+
+    let report = sync_library(&client_for(&api), &cache, &CancellationToken::new()).await.unwrap();
+    assert_eq!(report.liked, 2);
+    assert_eq!(report.playlists, 0, "no channel, no playlists, and that is not a failure");
+    assert!(report.failed.is_empty(), "nor are the missing subscriptions: {:?}", report.failed);
+
+    let (liked, music) = cache.run(|c| Ok((c.liked()?, c.liked_filtered(true)?))).await.unwrap();
+    assert_eq!(liked.len(), 2);
+    assert_eq!((music.len(), music[0].title.as_str()), (1, "Avenir"), "the Music-only filter still works");
+    assert_eq!(liked[0].duration, Some(Duration::from_secs(166)));
+}
