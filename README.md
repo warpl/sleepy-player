@@ -7,7 +7,7 @@ through [yt-dlp](https://github.com/yt-dlp/yt-dlp).
 
 ## Features
 
-- Search YouTube or SoundCloud, or paste a video, track or playlist URL; browse and search **Spotify** (see [Spotify and SoundCloud](#spotify-and-soundcloud))
+- Search YouTube or SoundCloud, or paste a video, track or playlist URL (see [SoundCloud](#soundcloud))
 - Play a result (queues the whole result list from that point) or add it to the queue
 - Play/pause, previous/next, seek, volume, a queue panel, album art
 - Library sidebar with your playlists and liked songs, a **Music only** filter, and a ♥ to like songs
@@ -45,8 +45,7 @@ by the rename.
 - Audio is cached in your OS cache directory under `ytmusic/`. Nothing evicts it
   yet, so delete that folder to reclaim space.
 - YouTube's and SoundCloud's terms of service restrict downloading and streaming content
-  outside their official apps, and Spotify's developer terms may restrict playing a Spotify
-  song from another source. This player is intended for personal use; use it with that in
+  outside their official apps. This player is intended for personal use; use it with that in
   mind.
 
 ## Google account, library and cache (`ytmusic_core`)
@@ -161,26 +160,18 @@ set `YTMUSIC_THUMBNAIL_BASE` to use another host, for example behind a proxy.
   the MSVC build tools). If it is missing the build still succeeds and warns, and only the
   `.exe` file's own icon is missing.
 
-## Spotify and SoundCloud
+## SoundCloud
 
-The search box has a source menu: **YouTube**, **SoundCloud**, **Spotify** and **My library**.
-Songs from every source mix freely in the song list and the queue; a row from SoundCloud or
-Spotify says where it is from under its title.
+The search box has a source menu: **YouTube**, **SoundCloud** and **My library**. Pick SoundCloud to
+search it, or paste a SoundCloud track or set link into the box; yt-dlp fetches the audio like it
+does for YouTube, and no account is needed. Songs from both sites mix freely in the song list and
+the queue, and a SoundCloud row says so under its title.
 
-- **SoundCloud** works like YouTube: search it, or paste a track or set link, and yt-dlp fetches the
-  audio. No account is needed.
-- **Spotify** is read through its official Web API: your playlists and liked songs appear under
-  **Spotify** in the Library panel, and the source menu searches Spotify's catalog. Spotify's own
-  audio is protected and cannot be played outside its apps, so each song **plays from its best
-  match on YouTube**: the closest length, the right title and artist, preferring the official
-  audio and skipping live, cover and remix versions unless the song is one. A wrong match is
-  possible, especially for obscure songs.
-- **Setting up Spotify** (once): create an app at <https://developer.spotify.com/dashboard>,
-  add the redirect URI `http://127.0.0.1:8888/callback` exactly, paste the app's **Client ID**
-  into the Spotify section of the Library panel (or set `SLEEPY_SPOTIFY_CLIENT_ID`), and click
-  **Sign in with Spotify**. No secret is needed. Spotify keeps apps in "development mode"
-  limited to the app owner and users added under *User management* in the dashboard.
-- Likes (the heart) only exist for YouTube songs, and the video window only shows YouTube videos.
+The heart works on SoundCloud songs too. YouTube likes go to your YouTube account, but SoundCloud
+songs have no account behind them in this app, so their likes are kept in the app itself
+(`liked-local.json` in the config folder) and listed under **Liked songs** after the songs you
+liked on YouTube. The list is there even when you are not signed in to Google. Unliking removes a
+song from it. The video window only shows YouTube videos.
 
 ## Layout
 

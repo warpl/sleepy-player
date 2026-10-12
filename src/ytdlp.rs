@@ -13,13 +13,11 @@ use serde_json::Value;
 const AUDIO_FORMAT: &str = "bestaudio[ext=m4a]/bestaudio[ext=mp3]";
 
 /// Where a song comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum Source {
     #[default]
     YouTube,
     SoundCloud,
-    /// Listed through Spotify's API; the audio is taken from the best match on YouTube.
-    Spotify,
 }
 
 impl Source {
@@ -27,15 +25,14 @@ impl Source {
         match self {
             Self::YouTube => "YouTube",
             Self::SoundCloud => "SoundCloud",
-            Self::Spotify => "Spotify",
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Track {
-    /// Unique across sources: a YouTube video id as is, `sc-<n>` for SoundCloud
-    /// and `sp-<id>` for Spotify. Also names the cached audio file.
+    /// Unique across sources: a YouTube video id as is, or `sc-<n>` for
+    /// SoundCloud. Also names the cached audio file.
     pub id: String,
     pub title: String,
     pub channel: String,
@@ -50,19 +47,6 @@ pub struct Track {
 impl Track {
     pub fn youtube(id: String, title: String, channel: String, duration: Option<Duration>) -> Self {
         Self { id, title, channel, duration, source: Source::YouTube, thumbnail: None, page_url: None }
-    }
-
-    /// A song listed by Spotify.
-    pub fn spotify(song: &ytmusic_core::spotify::SpotifyTrack) -> Self {
-        Self {
-            id: format!("sp-{}", song.id),
-            title: song.title.clone(),
-            channel: song.artist_line(),
-            duration: song.duration,
-            source: Source::Spotify,
-            thumbnail: song.image.clone(),
-            page_url: Some(song.url()),
-        }
     }
 
     /// Whether the YouTube video with this id is the song itself (so it has
@@ -310,11 +294,6 @@ pub fn fetch_audio(track: &Track, cache_dir: &Path) -> Result<PathBuf, String> {
             let url = track.page_url.clone().ok_or("this SoundCloud track has no link to download from")?;
             (url, SOUNDCLOUD_AUDIO_FORMAT)
         }
-        Source::Spotify => {
-            let video = find_on_youtube(track)?;
-            check_id(&video.id)?;
-            (format!("https://www.youtube.com/watch?v={}", video.id), AUDIO_FORMAT)
-        }
     };
     download_audio(&url, format, cache_dir, &track.id)
 }
@@ -333,67 +312,6 @@ fn download_audio(url: &str, format: &str, cache_dir: &Path, stem: &str) -> Resu
         .find(|l| !l.trim().is_empty())
         .map(|l| PathBuf::from(l.trim()))
         .ok_or_else(|| "yt-dlp did not report the downloaded file".to_owned())
-}
-
-/// Finds the YouTube upload that best matches a Spotify song.
-fn find_on_youtube(song: &Track) -> Result<Track, String> {
-    let query = format!("ytsearch6:{} - {} audio", song.channel, song.title);
-    let json = run(&["-J", "--flat-playlist", "--skip-download", &query])?;
-    let candidates = parse_tracks(&json)?;
-    best_match(&candidates, song).cloned().ok_or_else(|| format!("no match for \"{}\" was found on YouTube", song.title))
-}
-
-/// Words that mark a different recording of the same song.
-const OTHER_VERSIONS: [&str; 10] =
-    ["live", "cover", "karaoke", "remix", "instrumental", "slowed", "sped up", "reverb", "8d", "nightcore"];
-
-fn normalize(text: &str) -> String {
-    let lower: String = text.chars().map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { ' ' }).collect();
-    format!(" {} ", lower.split_whitespace().collect::<Vec<_>>().join(" "))
-}
-
-/// The candidate most likely to be the same recording as `song`: similar
-/// length, a title and artist that fit, and not a live, cover or remix
-/// version unless the song itself is one.
-pub fn best_match<'a>(candidates: &'a [Track], song: &Track) -> Option<&'a Track> {
-    let title = normalize(&song.title);
-    let artist = normalize(song.channel.split(',').next().unwrap_or_default());
-    let wanted = song.duration.map(|d| d.as_secs_f32());
-
-    let mut scored: Vec<(f32, f32, &Track)> = Vec::new();
-    for candidate in candidates.iter().filter(|c| c.is_youtube()) {
-        // How far its length is from the song's; unknown lengths count as far off.
-        let gap = match (wanted, candidate.duration) {
-            (Some(w), Some(c)) => (w - c.as_secs_f32()).abs(),
-            _ => f32::MAX,
-        };
-        if wanted.is_some() && gap > (wanted.unwrap_or(0.0) * 0.25).max(15.0) {
-            continue;
-        }
-        let name = normalize(&candidate.title);
-        let channel = normalize(&candidate.channel);
-        let mut score = 0.0;
-        if name.contains(title.trim_end()) || title.trim().is_empty() {
-            score += 2.0;
-        }
-        if !artist.trim().is_empty() && (name.contains(artist.trim_end()) || channel.contains(artist.trim_end())) {
-            score += 1.0;
-        }
-        if channel.contains(" topic ") || name.contains(" official audio ") {
-            score += 1.0;
-        }
-        for word in OTHER_VERSIONS {
-            let marker = format!(" {word} ");
-            if name.contains(&marker) && !title.contains(&marker) {
-                score -= 3.0;
-            }
-        }
-        scored.push((score, gap, candidate));
-    }
-    scored
-        .into_iter()
-        .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.total_cmp(&a.1)))
-        .map(|(_, _, track)| track)
 }
 
 #[cfg(test)]
@@ -487,52 +405,6 @@ mod tests {
         let json = r#"{"id": "soundcloud:tracks:77/../x", "title": "t", "ie_key": "Soundcloud", "url": "https://soundcloud.com/a/b"}"#;
         let track = parse_tracks(json).unwrap().remove(0);
         assert!(check_id(&track.id).is_ok(), "{}", track.id);
-    }
-
-    fn candidate(id: &str, title: &str, channel: &str, secs: u64) -> Track {
-        Track::youtube(id.into(), title.into(), channel.into(), Some(Duration::from_secs(secs)))
-    }
-
-    fn song(title: &str, artist: &str, secs: u64) -> Track {
-        Track {
-            id: "sp-1".into(),
-            title: title.into(),
-            channel: artist.into(),
-            duration: Some(Duration::from_secs(secs)),
-            source: Source::Spotify,
-            thumbnail: None,
-            page_url: None,
-        }
-    }
-
-    #[test]
-    fn a_spotify_song_is_matched_to_the_right_recording() {
-        let wanted = song("Neon Skyline", "Mira Vale, Orbit Kid", 214);
-        let candidates = vec![
-            candidate("live", "Mira Vale - Neon Skyline (Live at the Hall)", "Mira Vale", 262),
-            candidate("cover", "Neon Skyline cover by someone", "Some Singer", 215),
-            candidate("remix", "Mira Vale - Neon Skyline (Remix)", "DJ Mix", 214),
-            candidate("good", "Mira Vale - Neon Skyline (Official Audio)", "Mira Vale - Topic", 214),
-            candidate("long", "Neon Skyline 10 hours", "Loops", 36_000),
-        ];
-        assert_eq!(best_match(&candidates, &wanted).unwrap().id, "good");
-    }
-
-    #[test]
-    fn matching_prefers_the_closest_length_and_refuses_a_wrong_one() {
-        let wanted = song("Slow Tide", "Juniper & Moss", 250);
-        let near = [candidate("a", "Slow Tide", "Juniper & Moss", 262), candidate("b", "Slow Tide", "Juniper & Moss", 251)];
-        assert_eq!(best_match(&near, &wanted).unwrap().id, "b");
-        let far = [candidate("c", "Slow Tide", "Juniper & Moss", 900)];
-        assert!(best_match(&far, &wanted).is_none(), "a 15 minute upload is not a 4 minute song");
-        assert!(best_match(&[], &wanted).is_none());
-    }
-
-    #[test]
-    fn a_live_song_may_match_a_live_recording() {
-        let wanted = song("Neon Skyline (Live)", "Mira Vale", 262);
-        let candidates = [candidate("studio", "Mira Vale - Neon Skyline", "Mira Vale", 214), candidate("live", "Mira Vale - Neon Skyline (Live at the Hall)", "Mira Vale", 262)];
-        assert_eq!(best_match(&candidates, &wanted).unwrap().id, "live");
     }
 
     #[test]

@@ -66,8 +66,7 @@ impl Thumbnails {
 
     /// The art for `key` if it has loaded; the first call starts the download
     /// and the UI is repainted when it finishes. The art is the YouTube
-    /// thumbnail for a video id, or lives at `url` as SoundCloud and Spotify
-    /// covers do.
+    /// thumbnail for a video id, or lives at `url` as SoundCloud covers do.
     pub fn get_for(&self, key: &str, url: Option<&str>) -> Option<TextureHandle> {
         let video_id = key;
         let mut slots = self.inner.slots.lock().unwrap_or_else(|p| p.into_inner());

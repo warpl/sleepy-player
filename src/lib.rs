@@ -11,7 +11,6 @@
 //! - [`config`]: Google OAuth client credentials (environment or config file)
 //! - [`library`]: GUI-free controller tying sign-in, sync and cache together
 //! - [`cache`]: SQLite mirror of the library for instant, offline-capable startup
-//! - [`spotify`]: Spotify sign-in, library and search through the official Web API
 //! - [`player`]: queue, prefetch policy and the async playback worker
 
 pub mod api;
@@ -21,7 +20,6 @@ pub mod config;
 pub mod library;
 pub mod models;
 pub mod player;
-pub mod spotify;
 
 #[cfg(test)]
 pub(crate) mod testutil;

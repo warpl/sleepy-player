@@ -22,10 +22,10 @@ use crate::audio::Audio;
 use crate::fx;
 use crate::layout::PanelId;
 use crate::library_ui::LibraryPanel;
+use crate::local_likes::LocalLikes;
 use crate::media_keys::{MediaCommand, MediaKeys, PlayState};
 use crate::theme;
 use crate::settings::{Settings, SettingsStore};
-use crate::spotify_ui::{SpotifyEvent, SpotifyHub};
 use crate::theme::{ThemeController, ThemeLibrary};
 use crate::theme_ui::ThemeEditor;
 use crate::thumbs::Thumbnails;
@@ -40,6 +40,8 @@ mod dock;
 mod queue_ops;
 
 const SEARCH_LIMIT: usize = 30;
+/// The title the library gives its list of liked songs.
+const LIKED_TITLE: &str = "Liked songs";
 /// Within this many seconds of the start, "previous" goes to the last track
 /// instead of restarting the current one, matching most players.
 const RESTART_THRESHOLD: Duration = Duration::from_secs(3);
@@ -53,7 +55,6 @@ enum SearchSource {
     #[default]
     YouTube,
     SoundCloud,
-    Spotify,
     Library,
 }
 
@@ -62,7 +63,6 @@ impl SearchSource {
         match self {
             Self::YouTube => "YouTube",
             Self::SoundCloud => "SoundCloud",
-            Self::Spotify => "Spotify",
             Self::Library => "My library",
         }
     }
@@ -117,7 +117,7 @@ pub struct App {
 
     library: Library,
     library_panel: LibraryPanel,
-    spotify: SpotifyHub,
+    local_likes: LocalLikes,
     thumbs: Thumbnails,
     settings: Settings,
     settings_store: SettingsStore,
@@ -196,7 +196,7 @@ impl App {
             status: cache_note.unwrap_or_default(),
             library,
             library_panel: LibraryPanel::default(),
-            spotify: SpotifyHub::new(runtime.handle().clone(), app_ctx.clone()),
+            local_likes: LocalLikes::load(),
             thumbs,
             settings,
             settings_store,
@@ -249,11 +249,6 @@ impl App {
         match self.search_source {
             SearchSource::YouTube => self.start_search(ctx, SearchSource::YouTube),
             SearchSource::SoundCloud => self.start_search(ctx, SearchSource::SoundCloud),
-            SearchSource::Spotify => {
-                if !self.query.trim().is_empty() {
-                    self.spotify.search(&self.query);
-                }
-            }
             SearchSource::Library => self.library.search(&self.query),
         }
     }
@@ -386,15 +381,54 @@ impl App {
     /// Likes or unlikes `track`. `origin` is where the heart is on screen: a
     /// like that went through bursts into hearts from there.
     fn toggle_like(&mut self, track: &Track, origin: egui::Pos2) {
-        if !track.is_youtube() {
-            self.toasts.push(&self.ctx, ToastKind::Info, "Only YouTube songs can be liked here");
+        let was_liked = self.is_liked(track);
+        match track.source {
+            Source::YouTube => {
+                self.library.set_liked(into_model(track), !was_liked);
+                if !was_liked && self.library.is_liked(&track.id) {
+                    self.like_celebration(track, origin);
+                }
+            }
+            // No account behind these: the like lives in the app's own list.
+            Source::SoundCloud => {
+                match self.local_likes.toggle(track) {
+                    Ok(_) => {}
+                    Err(e) => self.toasts.push(&self.ctx, ToastKind::Error, format!("Could not save your likes: {e}")),
+                }
+                let liked = self.local_likes.contains(&track.id);
+                if liked && !was_liked {
+                    self.like_celebration(track, origin);
+                }
+                self.sync_open_liked_list(track, liked);
+            }
+        }
+    }
+
+    fn like_celebration(&mut self, track: &Track, origin: egui::Pos2) {
+        fx::burst(&self.ctx, origin, theme::accent());
+        self.toasts.push(&self.ctx, ToastKind::Success, format!("Liked \"{}\"", track.title));
+    }
+
+    /// Whether `track` is in the user's liked songs.
+    fn is_liked(&self, track: &Track) -> bool {
+        match track.source {
+            Source::YouTube => self.library.is_liked(&track.id),
+            Source::SoundCloud => self.local_likes.contains(&track.id),
+        }
+    }
+
+    /// Keeps the song list in step when a like changes while "Liked songs" is
+    /// open: the song appears or disappears without reloading the list.
+    fn sync_open_liked_list(&mut self, track: &Track, liked: bool) {
+        if self.results_title != LIKED_TITLE || !self.results_from_library {
             return;
         }
-        let was_liked = self.library.is_liked(&track.id);
-        self.library.set_liked(into_model(track), !was_liked);
-        if !was_liked && self.library.is_liked(&track.id) {
-            fx::burst(&self.ctx, origin, theme::accent());
-            self.toasts.push(&self.ctx, ToastKind::Success, format!("Liked \"{}\"", track.title));
+        if liked {
+            if !self.results.iter().any(|t| t.id == track.id) {
+                self.results.push(track.clone());
+            }
+        } else {
+            self.results.retain(|t| t.id != track.id);
         }
     }
 
@@ -404,6 +438,10 @@ impl App {
         self.searching = false;
         self.status.clear();
         self.results = tracks.into_iter().map(into_playable).collect();
+        if title == LIKED_TITLE {
+            // Songs liked from SoundCloud join the ones liked on YouTube.
+            self.results.extend(self.local_likes.tracks().iter().cloned());
+        }
         self.results_title = title;
         self.results_from_library = true;
         self.list_epoch += 1;
@@ -427,19 +465,6 @@ impl App {
 
     fn drain_messages(&mut self, ctx: &egui::Context) {
         self.drain_library();
-        for event in self.spotify.drain() {
-            match event {
-                SpotifyEvent::Songs { title, tracks } => {
-                    self.searching = false;
-                    self.status = if tracks.is_empty() { "No songs found.".to_owned() } else { String::new() };
-                    self.results = tracks;
-                    self.results_title = title;
-                    self.results_from_library = false;
-                    self.list_epoch += 1;
-                }
-                SpotifyEvent::Problem(text) => self.toasts.push(&self.ctx, ToastKind::Error, text),
-            }
-        }
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::SearchDone(result) => {
@@ -744,14 +769,7 @@ impl App {
     /// What goes inside each panel, wherever the layout puts it.
     fn panel_content(&mut self, ui: &mut egui::Ui, id: PanelId) {
         match id {
-            PanelId::Library => {
-                let mut chosen = None;
-                let spotify = &mut self.spotify;
-                self.library_panel.ui(ui, &mut self.library, &mut |ui| chosen = spotify.ui(ui));
-                if let Some(action) = chosen {
-                    self.spotify.open(action);
-                }
-            }
+            PanelId::Library => self.library_panel.ui(ui, &mut self.library, self.local_likes.len()),
             PanelId::Songs => self.results_panel(ui),
             PanelId::Queue => self.queue_panel(ui),
             PanelId::Player => self.player_bar(ui),
@@ -771,7 +789,7 @@ impl App {
                 .selected_text(self.search_source.label())
                 .width(112.0)
                 .show_ui(ui, |ui| {
-                    for source in [SearchSource::YouTube, SearchSource::SoundCloud, SearchSource::Spotify, SearchSource::Library] {
+                    for source in [SearchSource::YouTube, SearchSource::SoundCloud, SearchSource::Library] {
                         ui.selectable_value(&mut self.search_source, source, source.label());
                     }
                 });
@@ -779,7 +797,6 @@ impl App {
             let hint = match self.search_source {
                 SearchSource::YouTube => "Search YouTube, or paste a video or playlist link",
                 SearchSource::SoundCloud => "Search SoundCloud, or paste a track or set link",
-                SearchSource::Spotify => "Search Spotify (sign in under Library first)",
                 SearchSource::Library => "Search your synced songs",
             };
             let width = (ui.available_width() - 352.0).max(120.0);
@@ -908,8 +925,8 @@ impl App {
                             cover: cover.as_ref(),
                             playing: playing_id.as_deref() == Some(track.id.as_str()),
                             animated: audio_moving,
-                            liked: self.library.is_liked(&track.id),
-                            can_like: track.is_youtube(),
+                            liked: self.is_liked(track),
+                            like_tip: like_tip(track, self.is_liked(track)),
                             open_label: open_label(track.source),
                             enter: entrance(now, self.list_started, index),
                         },
@@ -1277,8 +1294,7 @@ impl App {
             let texture = current.as_ref().and_then(|t| self.thumbs.get_for(&t.id, t.thumbnail.as_deref()));
             widgets::cover(ui, art, texture.as_ref(), 8);
 
-            let can_like = current.as_ref().is_some_and(Track::is_youtube);
-            let heart_room = if can_like { 44.0 } else { 0.0 };
+            let heart_room = if current.is_some() { 44.0 } else { 0.0 };
             let text_width = (ui.available_width() - heart_room).max(60.0);
             ui.allocate_ui_with_layout(vec2(text_width, 64.0), Layout::top_down(Align::Min), |ui| {
                 match &current {
@@ -1297,9 +1313,9 @@ impl App {
                 }
             });
 
-            if let Some(track) = current.as_ref().filter(|t| t.is_youtube()) {
-                let liked = self.library.is_liked(&track.id);
-                let tip = widgets::like_tooltip(liked);
+            if let Some(track) = &current {
+                let liked = self.is_liked(track);
+                let tip = like_tip(track, liked);
                 let heart = heart_button(ui, 38.0, liked).on_hover_text(tip);
                 if heart.clicked() {
                     like = Some(heart.rect.center());
@@ -1510,11 +1526,19 @@ fn byline(track: &Track) -> String {
     }
 }
 
+/// Hover text for a song's heart.
+fn like_tip(track: &Track, liked: bool) -> &'static str {
+    match (track.source, liked) {
+        (Source::YouTube, liked) => widgets::like_tooltip(liked),
+        (Source::SoundCloud, true) => "Remove from Liked songs",
+        (Source::SoundCloud, false) => "Add to Liked songs",
+    }
+}
+
 fn open_label(source: Source) -> &'static str {
     match source {
         Source::YouTube => "Open in YouTube Music",
         Source::SoundCloud => "Open on SoundCloud",
-        Source::Spotify => "Open in Spotify",
     }
 }
 

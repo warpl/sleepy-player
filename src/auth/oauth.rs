@@ -23,13 +23,7 @@ pub struct OAuthConfig {
     pub scopes: Vec<String>,
     pub auth_url: String,
     pub token_url: String,
-    /// Empty when the provider has no revocation endpoint (Spotify).
     pub revoke_url: String,
-    /// Extra query parameters for the consent URL.
-    pub extra_auth_params: Vec<(String, String)>,
-    /// Port of the local redirect listener; 0 picks a free one. Providers
-    /// that need the redirect registered in advance (Spotify) use a fixed port.
-    pub redirect_port: u16,
 }
 
 impl OAuthConfig {
@@ -42,33 +36,9 @@ impl OAuthConfig {
             auth_url: "https://accounts.google.com/o/oauth2/v2/auth".to_owned(),
             token_url: "https://oauth2.googleapis.com/token".to_owned(),
             revoke_url: "https://oauth2.googleapis.com/revoke".to_owned(),
-            // Offline access plus a forced consent screen makes Google return
-            // a refresh token on every sign-in.
-            extra_auth_params: vec![("access_type".to_owned(), "offline".to_owned()), ("prompt".to_owned(), "consent".to_owned())],
-            redirect_port: 0,
-        }
-    }
-
-    /// Spotify's endpoints with the read-only library scopes. Spotify's
-    /// authorization-code flow with PKCE needs only the client ID.
-    pub fn spotify(client_id: impl Into<String>) -> Self {
-        Self {
-            client_id: client_id.into(),
-            client_secret: None,
-            scopes: SPOTIFY_SCOPES.iter().map(|s| (*s).to_owned()).collect(),
-            auth_url: "https://accounts.spotify.com/authorize".to_owned(),
-            token_url: "https://accounts.spotify.com/api/token".to_owned(),
-            revoke_url: String::new(),
-            extra_auth_params: Vec::new(),
-            redirect_port: SPOTIFY_REDIRECT_PORT,
         }
     }
 }
-
-/// The redirect address registered for the app in the Spotify dashboard is
-/// `http://127.0.0.1:8888/callback`.
-pub const SPOTIFY_REDIRECT_PORT: u16 = 8888;
-const SPOTIFY_SCOPES: [&str; 3] = ["user-library-read", "playlist-read-private", "playlist-read-collaborative"];
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TokenSet {
@@ -127,11 +97,8 @@ impl OAuthClient {
         Self { cfg, http: reqwest::Client::new() }
     }
 
-    pub fn redirect_port(&self) -> u16 {
-        self.cfg.redirect_port
-    }
-
-    /// The consent-page URL.
+    /// The consent-page URL. `access_type=offline` plus `prompt=consent`
+    /// makes Google return a refresh token on every sign-in.
     pub fn authorization_url(&self, redirect_uri: &str, state: &str, code_challenge: &str) -> Url {
         let mut url = Url::parse(&self.cfg.auth_url).expect("auth_url is a valid URL");
         url.query_pairs_mut()
@@ -141,10 +108,9 @@ impl OAuthClient {
             .append_pair("scope", &self.cfg.scopes.join(" "))
             .append_pair("state", state)
             .append_pair("code_challenge", code_challenge)
-            .append_pair("code_challenge_method", "S256");
-        for (key, value) in &self.cfg.extra_auth_params {
-            url.query_pairs_mut().append_pair(key, value);
-        }
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("access_type", "offline")
+            .append_pair("prompt", "consent");
         url
     }
 
@@ -189,9 +155,6 @@ impl OAuthClient {
 
     /// Best-effort revocation of a refresh or access token.
     pub async fn revoke(&self, token: &str) -> Result<(), AuthError> {
-        if self.cfg.revoke_url.is_empty() {
-            return Ok(());
-        }
         let response = self.http.post(&self.cfg.revoke_url).form(&[("token", token)]).send().await?;
         if response.status().is_success() {
             Ok(())

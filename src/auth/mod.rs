@@ -23,8 +23,8 @@ mod store;
 mod token;
 
 pub use flow::login;
-pub use oauth::{OAuthClient, OAuthConfig, SCOPE_YOUTUBE, SPOTIFY_REDIRECT_PORT, SCOPE_YOUTUBE_FORCE_SSL, SCOPE_YOUTUBE_READONLY, TokenSet};
-pub use store::{FallbackStore, FileStore, MemoryStore, TokenStore, default_store, store_for};
+pub use oauth::{OAuthClient, OAuthConfig, SCOPE_YOUTUBE, SCOPE_YOUTUBE_FORCE_SSL, SCOPE_YOUTUBE_READONLY, TokenSet};
+pub use store::{FallbackStore, FileStore, MemoryStore, TokenStore, default_store};
 pub use token::TokenManager;
 
 #[cfg(feature = "keyring")]
@@ -42,7 +42,7 @@ pub enum AuthError {
     Timeout,
     #[error("authorization was denied: {0}")]
     Denied(String),
-    #[error("the sign-in server rejected the request ({status}): {message}")]
+    #[error("Google rejected the request ({status}): {message}")]
     TokenEndpoint { status: u16, message: String },
     #[error("network error: {0}")]
     Network(#[from] reqwest::Error),
@@ -50,6 +50,6 @@ pub enum AuthError {
     Io(#[from] std::io::Error),
     #[error("credential storage error: {0}")]
     Storage(String),
-    #[error("unexpected response from the sign-in server: {0}")]
+    #[error("unexpected response from Google: {0}")]
     Malformed(String),
 }

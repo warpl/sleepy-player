@@ -377,8 +377,8 @@ pub struct TrackRowData<'a> {
     /// Playing and not paused: the equalizer bars move.
     pub animated: bool,
     pub liked: bool,
-    /// Only YouTube songs can be liked; other rows show no heart.
-    pub can_like: bool,
+    /// Hover text of the heart.
+    pub like_tip: &'a str,
     /// Text of the menu entry that opens the song on its own site.
     pub open_label: &'a str,
     /// 0 to 1: how far the row has slid and faded in after the list changed.
@@ -454,7 +454,7 @@ fn track_row_inner(ui: &mut Ui, data: &TrackRowData<'_>) -> RowResult {
     cover(ui, art, data.cover, 6);
 
     let text_x = rect.left() + 54.0 + 44.0 + 14.0;
-    let text_right = (if hovered || (data.can_like && data.liked) { plus_rect.left() } else { dur_rect.left() }) - 8.0;
+    let text_right = (if hovered || data.liked { plus_rect.left() } else { dur_rect.left() }) - 8.0;
     let title_color = if data.playing { theme::accent() } else { theme::text() };
     paint_text(ui, pos2(text_x, cy - 10.0), text_right - text_x, data.title, FontId::proportional(15.0), title_color, true);
     paint_text(ui, pos2(text_x, cy + 11.0), text_right - text_x, data.artist, FontId::proportional(12.5), theme::text_dim(), true);
@@ -477,9 +477,9 @@ fn track_row_inner(ui: &mut Ui, data: &TrackRowData<'_>) -> RowResult {
         let plus = icon_button_at(ui, plus_rect, id.with("plus"), Icon::Plus, theme::text_dim().gamma_multiply(hover));
         result.enqueue = plus.on_hover_text("Add to queue").clicked();
     }
-    if data.can_like && (hovered || data.liked) {
+    if hovered || data.liked {
         let heart = heart_button_at(ui, heart_rect, id.with("heart"), data.liked, hover);
-        result.toggle_like = heart.on_hover_text(like_tooltip(data.liked)).clicked();
+        result.toggle_like = heart.on_hover_text(data.like_tip).clicked();
         result.heart_center = heart_rect.center();
     }
     let row_clicked = row.clicked() && !result.enqueue && !result.toggle_like;

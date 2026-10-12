@@ -191,22 +191,14 @@ impl TokenStore for FallbackStore {
 /// OS keyring when built with the `keyring` feature, falling back to a
 /// private file; otherwise just the file.
 pub fn default_store() -> Arc<dyn TokenStore> {
-    store_for("google-oauth", "token.json")
-}
-
-/// A store for another service's tokens: the keyring entry `account` of the
-/// app's service, falling back to `<config dir>/ytmusic/<file_name>`.
-pub fn store_for(account: &str, file_name: &str) -> Arc<dyn TokenStore> {
-    let dir = FileStore::default_path().parent().map(Path::to_path_buf).unwrap_or_default();
-    let file = Box::new(FileStore::new(dir.join(file_name)));
+    let file = Box::new(FileStore::new(FileStore::default_path()));
     #[cfg(feature = "keyring")]
     {
-        let keyring = Box::new(KeyringStore::new("ytmusic", account));
+        let keyring = Box::new(KeyringStore::new("ytmusic", "google-oauth"));
         Arc::new(FallbackStore::new(keyring, file))
     }
     #[cfg(not(feature = "keyring"))]
     {
-        let _ = account;
         Arc::new(*file)
     }
 }
