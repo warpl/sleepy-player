@@ -84,6 +84,9 @@ pub struct Snapshot {
     /// Liked tracks, counted under the current music-only setting.
     pub liked_count: usize,
     pub liked_ids: HashSet<String>,
+    /// When each liked video was liked (Unix seconds, 0 if unknown), to list
+    /// likes from different places in the order they were made.
+    pub liked_at: HashMap<String, u64>,
     /// Tracks per playlist id under the current music-only setting.
     pub playlist_counts: HashMap<String, usize>,
     /// Unix seconds of the last successful playlist sync.
@@ -207,6 +210,11 @@ impl Library {
     /// before the `youtube` scope was requested are read-only.
     pub fn can_like(&self) -> bool {
         self.can_like
+    }
+
+    /// When `video_id` was liked, in Unix seconds; 0 when that is not known.
+    pub fn liked_at(&self, video_id: &str) -> u64 {
+        self.snapshot.liked_at.get(video_id).copied().unwrap_or(0)
     }
 
     pub fn is_liked(&self, video_id: &str) -> bool {
@@ -577,8 +585,10 @@ impl Library {
             if self.snapshot.liked_ids.insert(video_id.to_owned()) {
                 self.snapshot.liked_count += 1;
             }
+            self.snapshot.liked_at.insert(video_id.to_owned(), now_unix());
         } else if self.snapshot.liked_ids.remove(video_id) {
             self.snapshot.liked_count = self.snapshot.liked_count.saturating_sub(1);
+            self.snapshot.liked_at.remove(video_id);
         }
     }
 
@@ -606,6 +616,7 @@ async fn load_snapshot(cache: &CacheHandle, music_only: bool) -> Result<Snapshot
                 subscriptions: c.subscriptions()?,
                 liked_count: counts.liked,
                 liked_ids: c.liked_ids()?,
+                liked_at: c.liked_times()?,
                 playlist_counts: counts.playlists,
                 last_synced: c.last_synced(RESOURCE_PLAYLISTS)?,
             })

@@ -395,10 +395,15 @@ impl App {
                 }
             }
         }
-        if !was_liked && self.is_liked(track) {
+        let now_liked = self.is_liked(track);
+        if !was_liked && now_liked {
             self.like_celebration(track, origin);
         }
         self.liked_touched.insert(track.id.clone(), track.clone());
+        if !was_liked && now_liked && !(self.results_title == LIKED_TITLE && self.results_from_library) {
+            // Show the new like right away, wherever the heart was clicked.
+            self.library.open_liked();
+        }
         self.follow_likes_in_open_list();
     }
 
@@ -434,7 +439,11 @@ impl App {
         self.searching = false;
         self.status.clear();
         let tracks: Vec<Track> = tracks.into_iter().map(into_playable).collect();
-        self.results = if title == LIKED_TITLE { liked_list(self.local_likes.tracks(), tracks) } else { tracks };
+        self.results = if title == LIKED_TITLE {
+            liked_list(self.local_likes.tracks(), tracks, |id| self.library.liked_at(id))
+        } else {
+            tracks
+        };
         self.results_title = title;
         self.results_from_library = true;
         self.list_epoch += 1;
@@ -1520,11 +1529,19 @@ fn byline(track: &Track) -> String {
     }
 }
 
-/// The "Liked songs" list: songs liked in the app (newest first) above the ones
-/// liked on YouTube, so a song you just liked is at the top. YouTube's likes
-/// carry no times to interleave with, so they keep their own order below.
-fn liked_list(local: &[Track], youtube: Vec<Track>) -> Vec<Track> {
-    local.iter().cloned().chain(youtube).collect()
+/// The "Liked songs" list: likes from YouTube and from the app itself (SoundCloud)
+/// mixed in the order they were made, newest first. `youtube_time` gives a
+/// YouTube like's time; likes of unknown age (0) keep their own order below
+/// everything dated.
+fn liked_list(local: &[Track], youtube: Vec<Track>, youtube_time: impl Fn(&str) -> u64) -> Vec<Track> {
+    let mut all: Vec<(u64, Track)> = youtube
+        .into_iter()
+        .map(|t| (youtube_time(&t.id), t))
+        .chain(local.iter().map(|t| (t.liked_at.unwrap_or(0), t.clone())))
+        .collect();
+    // Stable, so likes with equal times stay in the order they came in.
+    all.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    all.into_iter().map(|(_, t)| t).collect()
 }
 
 /// Makes `list` (the open "Liked songs") match the hearts of `touched`: a liked
@@ -1612,14 +1629,21 @@ mod tests {
     }
 
     #[test]
-    fn app_likes_sit_on_top_of_the_liked_list_newest_first() {
-        let sc = |n: u32| Track { source: Source::SoundCloud, ..Track::youtube(format!("sc-{n}"), format!("S{n}"), String::new(), None) };
+    fn youtube_and_soundcloud_likes_are_mixed_by_when_they_were_liked() {
+        let sc = |n: u32, at: u64| Track { liked_at: Some(at), source: Source::SoundCloud, ..Track::youtube(format!("sc-{n}"), format!("S{n}"), String::new(), None) };
         let yt = |id: &str| Track::youtube(id.into(), id.into(), String::new(), None);
-        // `local_likes` keeps the newest like first.
-        let list = liked_list(&[sc(2), sc(1)], vec![yt("a"), yt("b")]);
+        let times = |id: &str| match id {
+            "y-new" => 500,
+            "y-mid" => 300,
+            _ => 0, // liked before the app counted
+        };
+        // The app keeps its own likes newest first; YouTube's list is newest first too.
+        let list = liked_list(&[sc(2, 400), sc(1, 100)], vec![yt("y-new"), yt("y-mid"), yt("old1"), yt("old2")], times);
         let ids: Vec<_> = list.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, ["sc-2", "sc-1", "a", "b"]);
-        assert_eq!(liked_list(&[], vec![yt("a")]).len(), 1);
+        assert_eq!(ids, ["y-new", "sc-2", "y-mid", "sc-1", "old1", "old2"], "interleaved, undated ones last in their own order");
+
+        let only_old = liked_list(&[], vec![yt("a"), yt("b")], |_| 0);
+        assert_eq!(only_old.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
     }
 
     #[test]

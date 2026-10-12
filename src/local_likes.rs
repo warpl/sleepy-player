@@ -25,7 +25,18 @@ impl LocalLikes {
     /// A missing or unreadable file is an empty list, so a bad file never
     /// stops the app from starting.
     pub fn load_from(path: PathBuf) -> Self {
-        let tracks = std::fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        let mut tracks: Vec<Track> =
+            std::fs::read(&path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        // Files from before likes had times: date them by when the file last changed,
+        // which is when the newest of them was liked.
+        let stamp = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or_else(now_unix, |d| d.as_secs());
+        for track in &mut tracks {
+            track.liked_at.get_or_insert(stamp);
+        }
         Self { path, tracks }
     }
 
@@ -49,7 +60,7 @@ impl LocalLikes {
             self.tracks.remove(at);
             false
         } else {
-            self.tracks.insert(0, track.clone());
+            self.tracks.insert(0, Track { liked_at: Some(now_unix()), ..track.clone() });
             true
         };
         self.save().map(|()| liked)
@@ -58,6 +69,10 @@ impl LocalLikes {
     fn save(&self) -> std::io::Result<()> {
         write_atomically(&self.path, &serde_json::to_vec_pretty(&self.tracks).map_err(std::io::Error::other)?)
     }
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Writes beside the target and renames, so a crash cannot leave half a file.
@@ -86,6 +101,7 @@ mod tests {
             source: Source::SoundCloud,
             thumbnail: Some("https://example.com/c.jpg".into()),
             page_url: Some(format!("https://soundcloud.com/fox/{n}")),
+            liked_at: None,
         }
     }
 
@@ -114,7 +130,20 @@ mod tests {
         let mut likes = LocalLikes::load_from(path.clone());
         likes.toggle(&song(7)).unwrap();
         let reloaded = LocalLikes::load_from(path.clone());
-        assert_eq!(reloaded.tracks(), [song(7)], "title, cover and page address are kept");
+        let kept = &reloaded.tracks()[0];
+        assert_eq!(Track { liked_at: None, ..kept.clone() }, song(7), "title, cover and page address are kept");
+        assert!(kept.liked_at.is_some_and(|t| t > 1_700_000_000), "and so is when it was liked");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn files_from_before_likes_had_times_get_one() {
+        let path = temp_path("legacy");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let old = r#"[{"id":"sc-1","title":"Old","channel":"Fox","duration":null,"source":"SoundCloud","thumbnail":null,"page_url":null}]"#;
+        std::fs::write(&path, old).unwrap();
+        let likes = LocalLikes::load_from(path.clone());
+        assert!(likes.tracks()[0].liked_at.is_some_and(|t| t > 1_700_000_000));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

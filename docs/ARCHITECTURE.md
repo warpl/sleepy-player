@@ -159,10 +159,18 @@ thumbnails and queue need no special cases. `ytdlp::fetch_audio` branches on the
 downloads the video's audio, SoundCloud downloads from the track page.
 
 Likes follow the source too. YouTube likes go through `Library::set_liked` to the account. SoundCloud
-has no account in the app, so `LocalLikes` keeps the whole `Track` (title, cover, page address) in
-`liked-local.json`, newest first, written atomically on every change. When the library delivers the
-"Liked songs" list, the app appends the local likes to it; the sidebar count adds them; and a like
-or unlike while that list is open edits the shown list in place.
+has no account in the app, so `LocalLikes` keeps the whole `Track` (title, cover, page address and
+`liked_at`) in `liked-local.json`, written atomically on every change; files from before `liked_at`
+existed are dated by the file's modification time.
+
+To list both kinds in one order, every like needs a time. The cache's `liked_tracks` table has a
+`liked_at` column (schema version 2, added by an in-place migration): a like made in the app is dated
+now; in a sync, a like seen for the first time is dated now, except in the very first sync, where
+nothing is known and they all count as 0 and keep the API's order; known likes keep their time. The
+library snapshot exposes `liked_at`, and `liked_list` sorts the YouTube and SoundCloud likes together
+by it (stably, so the undated ones stay in order at the bottom). Clicking a heart that newly likes a
+song opens "Liked songs"; while it is open, `follow_likes` adds a new like on top at once and removes
+an unliked one, or a like YouTube turned down, without reloading.
 
 ### Media keys
 

@@ -169,9 +169,11 @@ the queue, and a SoundCloud row says so under its title.
 
 The heart works on SoundCloud songs too. YouTube likes go to your YouTube account, but SoundCloud
 songs have no account behind them in this app, so their likes are kept in the app itself
-(`liked-local.json` in the config folder) and listed under **Liked songs** after the songs you
-liked on YouTube. The list is there even when you are not signed in to Google. Unliking removes a
-song from it. The video window only shows YouTube videos.
+(`liked-local.json` in the config folder) and listed under **Liked songs**, mixed with your YouTube
+likes in the order you liked them, newest first. Liking a song, from search results or anywhere
+else, opens **Liked songs** with it on top. The list is there even when you are not signed in to
+Google. Unliking removes a song from it. YouTube does not say when you liked the songs you liked
+before you started using this app, so those stay together below the ones the app has dates for. The video window only shows YouTube videos.
 
 ## Layout
 

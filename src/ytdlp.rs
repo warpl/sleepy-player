@@ -42,11 +42,15 @@ pub struct Track {
     pub thumbnail: Option<String>,
     /// The song's own web page, for downloading (SoundCloud) and "open".
     pub page_url: Option<String>,
+    /// When it was liked in the app, in Unix seconds. Only kept for songs liked
+    /// in the app itself (SoundCloud), where nothing else records it.
+    #[serde(default)]
+    pub liked_at: Option<u64>,
 }
 
 impl Track {
     pub fn youtube(id: String, title: String, channel: String, duration: Option<Duration>) -> Self {
-        Self { id, title, channel, duration, source: Source::YouTube, thumbnail: None, page_url: None }
+        Self { id, title, channel, duration, source: Source::YouTube, thumbnail: None, page_url: None, liked_at: None }
     }
 
     /// Whether the YouTube video with this id is the song itself (so it has
@@ -175,6 +179,7 @@ fn parse_track(v: &Value) -> Option<Track> {
             source: Source::SoundCloud,
             thumbnail,
             page_url,
+            liked_at: None,
         });
     }
     Some(Track::youtube(id, title, channel, duration))

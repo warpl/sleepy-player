@@ -403,3 +403,51 @@ async fn an_account_without_a_channel_still_syncs_its_likes() {
     assert_eq!((music.len(), music[0].title.as_str()), (1, "Avenir"), "the Music-only filter still works");
     assert_eq!(liked[0].duration, Some(Duration::from_secs(166)));
 }
+
+// ---- when likes were made ---------------------------------------------------
+
+#[test]
+fn the_first_sync_dates_every_like_as_old_and_later_syncs_date_new_ones_now() {
+    let mut c = cache();
+    c.replace_liked(&[track("a", "A", "X"), track("b", "B", "X")]).unwrap();
+    let first = c.liked_times().unwrap();
+    assert_eq!((first["a"], first["b"]), (0, 0), "nothing is known about the first batch");
+
+    // Later, "n" was liked elsewhere: it is new to us, the others keep their time.
+    c.replace_liked(&[track("n", "N", "X"), track("a", "A", "X"), track("b", "B", "X")]).unwrap();
+    let later = c.liked_times().unwrap();
+    assert!(later["n"] > 1_700_000_000, "dated at about now: {}", later["n"]);
+    assert_eq!((later["a"], later["b"]), (0, 0));
+}
+
+#[test]
+fn a_like_made_in_the_app_is_dated_now_and_keeps_its_time_through_a_sync() {
+    let mut c = cache();
+    c.replace_liked(&[track("old", "Old", "X")]).unwrap();
+    c.add_liked(&track("mine", "Mine", "X")).unwrap();
+    let at = c.liked_times().unwrap()["mine"];
+    assert!(at > 1_700_000_000);
+    c.replace_liked(&[track("mine", "Mine", "X"), track("old", "Old", "X")]).unwrap();
+    assert_eq!(c.liked_times().unwrap()["mine"], at);
+}
+
+#[test]
+fn databases_from_before_like_times_are_upgraded_in_place() {
+    let dir = std::env::temp_dir().join(format!("ytmusic-cache-v1-{}", std::process::id()));
+    let path = dir.join("library.db");
+    std::fs::create_dir_all(&dir).unwrap();
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(SCHEMA_V1).unwrap();
+        conn.execute_batch(
+            "INSERT INTO tracks (video_id, title, artist) VALUES ('a', 'Alpha', 'X');
+             INSERT INTO liked_tracks (position, video_id) VALUES (0, 'a');
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+    let c = Cache::open(&path).unwrap();
+    assert_eq!(c.liked().unwrap()[0].title, "Alpha", "the old like is still there");
+    assert_eq!(c.liked_times().unwrap()["a"], 0, "and counts as an old one");
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -17,7 +17,7 @@ use crate::models::{Channel, Playlist, Privacy, Track};
 
 pub use sync::{SyncError, SyncReport, sync_library};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE playlists (
@@ -59,6 +59,10 @@ CREATE TABLE sync_state (
     synced_at INTEGER NOT NULL
 );
 ";
+
+/// Version 2 remembers when each like was made, so likes from different
+/// places can be listed in one order. 0 means "before we started counting".
+const SCHEMA_V2: &str = "ALTER TABLE liked_tracks ADD COLUMN liked_at INTEGER NOT NULL DEFAULT 0;";
 
 /// Hides videos known not to be music. Tracks with no category yet (just
 /// liked from search, say) stay visible until the next sync classifies them.
@@ -127,6 +131,9 @@ impl Cache {
         }
         if version < 1 {
             conn.execute_batch(&format!("BEGIN; {SCHEMA_V1} PRAGMA user_version = 1; COMMIT;"))?;
+        }
+        if version < 2 {
+            conn.execute_batch(&format!("BEGIN; {SCHEMA_V2} PRAGMA user_version = 2; COMMIT;"))?;
         }
         Ok(Self { conn })
     }
@@ -234,14 +241,29 @@ impl Cache {
 
     // ---- liked ----------------------------------------------------------
 
+    /// Makes the cached likes equal to `tracks` (newest first). Likes already
+    /// known keep the time they had; one seen for the first time is dated now,
+    /// except in the very first sync, where nothing is known about when any
+    /// was made and they all count as old.
     pub fn replace_liked(&mut self, tracks: &[Track]) -> Result<(), CacheError> {
         let tx = self.conn.transaction()?;
+        let first_sync = tx
+            .query_row("SELECT 1 FROM sync_state WHERE resource = ?1", [RESOURCE_LIKED], |_| Ok(()))
+            .is_err();
+        let known: HashMap<String, i64> = {
+            let mut stmt = tx.prepare("SELECT video_id, liked_at FROM liked_tracks")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let now = unix_now() as i64;
         upsert_tracks(&tx, tracks)?;
         tx.execute("DELETE FROM liked_tracks", [])?;
         {
-            let mut insert = tx.prepare("INSERT INTO liked_tracks (position, video_id) VALUES (?1, ?2)")?;
+            let mut insert =
+                tx.prepare("INSERT INTO liked_tracks (position, video_id, liked_at) VALUES (?1, ?2, ?3)")?;
             for (position, track) in tracks.iter().enumerate() {
-                insert.execute(params![position as i64, track.video_id])?;
+                let liked_at = known.get(&track.video_id).copied().unwrap_or(if first_sync { 0 } else { now });
+                insert.execute(params![position as i64, track.video_id, liked_at])?;
             }
         }
         prune_tracks(&tx)?;
@@ -270,6 +292,13 @@ impl Cache {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// When each liked video was liked, in Unix seconds; 0 when unknown.
+    pub fn liked_times(&self) -> Result<HashMap<String, u64>, CacheError> {
+        let mut stmt = self.conn.prepare("SELECT video_id, liked_at FROM liked_tracks")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?.max(0) as u64)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// IDs of every liked video, for drawing like buttons.
     pub fn liked_ids(&self) -> Result<HashSet<String>, CacheError> {
         let mut stmt = self.conn.prepare("SELECT video_id FROM liked_tracks")?;
@@ -284,9 +313,9 @@ impl Cache {
         upsert_tracks(&tx, std::slice::from_ref(track))?;
         tx.execute("DELETE FROM liked_tracks WHERE video_id = ?1", [&track.video_id])?;
         tx.execute(
-            "INSERT INTO liked_tracks (position, video_id)
-             VALUES ((SELECT COALESCE(MIN(position), 1) - 1 FROM liked_tracks), ?1)",
-            [&track.video_id],
+            "INSERT INTO liked_tracks (position, video_id, liked_at)
+             VALUES ((SELECT COALESCE(MIN(position), 1) - 1 FROM liked_tracks), ?1, ?2)",
+            params![track.video_id, unix_now() as i64],
         )?;
         tx.commit()?;
         Ok(())
@@ -457,6 +486,10 @@ fn prune_tracks(tx: &Transaction<'_>) -> Result<(), CacheError> {
         [],
     )?;
     Ok(())
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 fn mark_synced(tx: &Transaction<'_>, resource: &str) -> Result<(), CacheError> {
