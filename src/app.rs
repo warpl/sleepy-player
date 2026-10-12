@@ -118,6 +118,9 @@ pub struct App {
     library: Library,
     library_panel: LibraryPanel,
     local_likes: LocalLikes,
+    /// Songs whose heart was toggled in this session, so the open "Liked songs"
+    /// list can follow them (including a like YouTube turned down).
+    liked_touched: HashMap<String, Track>,
     thumbs: Thumbnails,
     settings: Settings,
     settings_store: SettingsStore,
@@ -197,6 +200,7 @@ impl App {
             library,
             library_panel: LibraryPanel::default(),
             local_likes: LocalLikes::load(),
+            liked_touched: HashMap::new(),
             thumbs,
             settings,
             settings_store,
@@ -383,25 +387,19 @@ impl App {
     fn toggle_like(&mut self, track: &Track, origin: egui::Pos2) {
         let was_liked = self.is_liked(track);
         match track.source {
-            Source::YouTube => {
-                self.library.set_liked(into_model(track), !was_liked);
-                if !was_liked && self.library.is_liked(&track.id) {
-                    self.like_celebration(track, origin);
-                }
-            }
+            Source::YouTube => self.library.set_liked(into_model(track), !was_liked),
             // No account behind these: the like lives in the app's own list.
             Source::SoundCloud => {
-                match self.local_likes.toggle(track) {
-                    Ok(_) => {}
-                    Err(e) => self.toasts.push(&self.ctx, ToastKind::Error, format!("Could not save your likes: {e}")),
+                if let Err(e) = self.local_likes.toggle(track) {
+                    self.toasts.push(&self.ctx, ToastKind::Error, format!("Could not save your likes: {e}"));
                 }
-                let liked = self.local_likes.contains(&track.id);
-                if liked && !was_liked {
-                    self.like_celebration(track, origin);
-                }
-                self.sync_open_liked_list(track, liked);
             }
         }
+        if !was_liked && self.is_liked(track) {
+            self.like_celebration(track, origin);
+        }
+        self.liked_touched.insert(track.id.clone(), track.clone());
+        self.follow_likes_in_open_list();
     }
 
     fn like_celebration(&mut self, track: &Track, origin: egui::Pos2) {
@@ -417,20 +415,17 @@ impl App {
         }
     }
 
-    /// Keeps the song list in step when a like changes while "Liked songs" is
-    /// open: the song appears or disappears without reloading the list.
-    fn sync_open_liked_list(&mut self, track: &Track, liked: bool) {
+    /// While "Liked songs" is open, makes it follow the hearts clicked in this
+    /// session: a song liked appears on top at once, an unliked one (or a like
+    /// YouTube turned down) disappears, without reloading the list.
+    fn follow_likes_in_open_list(&mut self) {
         if self.results_title != LIKED_TITLE || !self.results_from_library {
             return;
         }
-        if liked {
-            if !self.results.iter().any(|t| t.id == track.id) {
-                // A new like goes on top, like the newest like everywhere else.
-                self.results.insert(0, track.clone());
-            }
-        } else {
-            self.results.retain(|t| t.id != track.id);
-        }
+        let touched: Vec<Track> = self.liked_touched.values().cloned().collect();
+        let liked: std::collections::HashSet<String> =
+            touched.iter().filter(|t| self.is_liked(t)).map(|t| t.id.clone()).collect();
+        follow_likes(&mut self.results, &touched, &liked);
     }
 
     // ---- background messages -------------------------------------------
@@ -1426,6 +1421,7 @@ impl eframe::App for App {
         self.auto_advance(ctx);
         self.handle_keys(ctx);
         self.handle_media_keys(ctx);
+        self.follow_likes_in_open_list();
         self.update_video(ctx);
     }
 
@@ -1531,6 +1527,19 @@ fn liked_list(local: &[Track], youtube: Vec<Track>) -> Vec<Track> {
     local.iter().cloned().chain(youtube).collect()
 }
 
+/// Makes `list` (the open "Liked songs") match the hearts of `touched`: a liked
+/// song missing from it is added on top, an unliked one still in it is removed.
+fn follow_likes(list: &mut Vec<Track>, touched: &[Track], liked: &std::collections::HashSet<String>) {
+    for track in touched {
+        let present = list.iter().any(|t| t.id == track.id);
+        match (liked.contains(&track.id), present) {
+            (true, false) => list.insert(0, track.clone()),
+            (false, true) => list.retain(|t| t.id != track.id),
+            _ => {}
+        }
+    }
+}
+
 /// Hover text for a song's heart.
 fn like_tip(track: &Track, liked: bool) -> &'static str {
     match (track.source, liked) {
@@ -1611,6 +1620,29 @@ mod tests {
         let ids: Vec<_> = list.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, ["sc-2", "sc-1", "a", "b"]);
         assert_eq!(liked_list(&[], vec![yt("a")]).len(), 1);
+    }
+
+    #[test]
+    fn the_open_liked_list_follows_hearts_and_undoes_refused_likes() {
+        use std::collections::HashSet;
+        let yt = |id: &str| Track::youtube(id.into(), id.into(), String::new(), None);
+        let ids = |list: &[Track]| list.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        let mut list = vec![yt("a"), yt("b")];
+
+        // Liking "new" puts it on top.
+        let liked: HashSet<String> = ["new".to_owned()].into();
+        follow_likes(&mut list, &[yt("new")], &liked);
+        assert_eq!(ids(&list), ["new", "a", "b"]);
+        follow_likes(&mut list, &[yt("new")], &liked);
+        assert_eq!(ids(&list), ["new", "a", "b"], "not added twice");
+
+        // YouTube refuses the like, so the heart goes back: it leaves the list.
+        follow_likes(&mut list, &[yt("new")], &HashSet::new());
+        assert_eq!(ids(&list), ["a", "b"]);
+
+        // Unliking a song that was already there removes it; others stay.
+        follow_likes(&mut list, &[yt("a")], &HashSet::new());
+        assert_eq!(ids(&list), ["b"]);
     }
 
     #[test]
