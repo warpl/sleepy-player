@@ -25,6 +25,7 @@ use crate::library_ui::LibraryPanel;
 use crate::media_keys::{MediaCommand, MediaKeys, PlayState};
 use crate::theme;
 use crate::settings::{Settings, SettingsStore};
+use crate::spotify_ui::{SpotifyEvent, SpotifyHub};
 use crate::theme::{ThemeController, ThemeLibrary};
 use crate::theme_ui::ThemeEditor;
 use crate::thumbs::Thumbnails;
@@ -33,7 +34,7 @@ use crate::widgets::{
     self, DragSource, Icon, TrackDrag, ROW_HEIGHT, TrackRowData, format_duration, format_total, heart_button, icon_button, round_play_button, track_row,
 };
 use crate::video::{self, Status as VideoStatus, VideoPlayer};
-use crate::ytdlp::{self, Track};
+use crate::ytdlp::{self, Source, Track};
 
 mod dock;
 mod queue_ops;
@@ -51,6 +52,8 @@ const COMPACT_PLAYER_WIDTH: f32 = 640.0;
 enum SearchSource {
     #[default]
     YouTube,
+    SoundCloud,
+    Spotify,
     Library,
 }
 
@@ -58,6 +61,8 @@ impl SearchSource {
     fn label(self) -> &'static str {
         match self {
             Self::YouTube => "YouTube",
+            Self::SoundCloud => "SoundCloud",
+            Self::Spotify => "Spotify",
             Self::Library => "My library",
         }
     }
@@ -112,6 +117,7 @@ pub struct App {
 
     library: Library,
     library_panel: LibraryPanel,
+    spotify: SpotifyHub,
     thumbs: Thumbnails,
     settings: Settings,
     settings_store: SettingsStore,
@@ -190,6 +196,7 @@ impl App {
             status: cache_note.unwrap_or_default(),
             library,
             library_panel: LibraryPanel::default(),
+            spotify: SpotifyHub::new(runtime.handle().clone(), app_ctx.clone()),
             thumbs,
             settings,
             settings_store,
@@ -217,19 +224,22 @@ impl App {
 
     // ---- searching ------------------------------------------------------
 
-    fn start_search(&mut self, ctx: &egui::Context) {
+    fn start_search(&mut self, ctx: &egui::Context, source: SearchSource) {
         let query = self.query.trim().to_owned();
         if query.is_empty() {
             return;
         }
         self.searching = true;
-        self.pending_title = format!("YouTube: \"{query}\"");
+        self.pending_title = format!("{}: \"{query}\"", source.label());
         self.status = format!("Searching for \"{query}\"…");
 
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = ytdlp::search(&query, SEARCH_LIMIT);
+            let result = match source {
+                SearchSource::SoundCloud => ytdlp::search_soundcloud(&query, SEARCH_LIMIT),
+                _ => ytdlp::search(&query, SEARCH_LIMIT),
+            };
             let _ = tx.send(Msg::SearchDone(result));
             ctx.request_repaint();
         });
@@ -237,7 +247,13 @@ impl App {
 
     fn submit_search(&mut self, ctx: &egui::Context) {
         match self.search_source {
-            SearchSource::YouTube => self.start_search(ctx),
+            SearchSource::YouTube => self.start_search(ctx, SearchSource::YouTube),
+            SearchSource::SoundCloud => self.start_search(ctx, SearchSource::SoundCloud),
+            SearchSource::Spotify => {
+                if !self.query.trim().is_empty() {
+                    self.spotify.search(&self.query);
+                }
+            }
             SearchSource::Library => self.library.search(&self.query),
         }
     }
@@ -245,19 +261,19 @@ impl App {
     // ---- playback -------------------------------------------------------
 
     /// Starts downloading `id` unless it is already pending or cached.
-    fn ensure_download(&mut self, ctx: &egui::Context, id: &str) {
-        if matches!(self.downloads.get(id), Some(Download::Pending | Download::Ready(_))) {
+    fn ensure_download(&mut self, ctx: &egui::Context, track: &Track) {
+        if matches!(self.downloads.get(&track.id), Some(Download::Pending | Download::Ready(_))) {
             return;
         }
-        self.downloads.insert(id.to_owned(), Download::Pending);
+        self.downloads.insert(track.id.clone(), Download::Pending);
 
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let cache_dir = self.cache_dir.clone();
-        let id = id.to_owned();
+        let track = track.clone();
         std::thread::spawn(move || {
-            let result = ytdlp::fetch_audio(&id, &cache_dir);
-            let _ = tx.send(Msg::DownloadDone { id, result });
+            let result = ytdlp::fetch_audio(&track, &cache_dir);
+            let _ = tx.send(Msg::DownloadDone { id: track.id, result });
             ctx.request_repaint();
         });
     }
@@ -272,7 +288,7 @@ impl App {
 
         // Start fetching the next track while this one plays, so the
         // transition is immediate.
-        if let Some(next) = self.queue.get(index + 1).map(|t| t.id.clone()) {
+        if let Some(next) = self.queue.get(index + 1).cloned() {
             self.ensure_download(ctx, &next);
         }
 
@@ -283,7 +299,7 @@ impl App {
             }
             Some(Download::Failed) | None => {
                 self.stop_audio();
-                self.ensure_download(ctx, &track.id);
+                self.ensure_download(ctx, &track);
             }
         }
     }
@@ -370,6 +386,10 @@ impl App {
     /// Likes or unlikes `track`. `origin` is where the heart is on screen: a
     /// like that went through bursts into hearts from there.
     fn toggle_like(&mut self, track: &Track, origin: egui::Pos2) {
+        if !track.is_youtube() {
+            self.toasts.push(&self.ctx, ToastKind::Info, "Only YouTube songs can be liked here");
+            return;
+        }
         let was_liked = self.library.is_liked(&track.id);
         self.library.set_liked(into_model(track), !was_liked);
         if !was_liked && self.library.is_liked(&track.id) {
@@ -407,6 +427,19 @@ impl App {
 
     fn drain_messages(&mut self, ctx: &egui::Context) {
         self.drain_library();
+        for event in self.spotify.drain() {
+            match event {
+                SpotifyEvent::Songs { title, tracks } => {
+                    self.searching = false;
+                    self.status = if tracks.is_empty() { "No songs found.".to_owned() } else { String::new() };
+                    self.results = tracks;
+                    self.results_title = title;
+                    self.results_from_library = false;
+                    self.list_epoch += 1;
+                }
+                SpotifyEvent::Problem(text) => self.toasts.push(&self.ctx, ToastKind::Error, text),
+            }
+        }
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::SearchDone(result) => {
@@ -603,7 +636,7 @@ impl App {
     fn update_video(&mut self, ctx: &egui::Context) {
         let open = self.settings.layout.panel(PanelId::Video).visible;
         let loaded = matches!(&self.audio, Ok(a) if a.is_loaded());
-        let id = self.current_track().map(|t| t.id.clone()).filter(|_| open && loaded);
+        let id = self.current_track().filter(|t| t.is_youtube()).map(|t| t.id.clone()).filter(|_| open && loaded);
         let position = self.audio.as_ref().map(|a| a.position()).unwrap_or_default();
         let before = self.video.status().clone();
         self.video.update(&video::Wanted {
@@ -711,7 +744,14 @@ impl App {
     /// What goes inside each panel, wherever the layout puts it.
     fn panel_content(&mut self, ui: &mut egui::Ui, id: PanelId) {
         match id {
-            PanelId::Library => self.library_panel.ui(ui, &mut self.library),
+            PanelId::Library => {
+                let mut chosen = None;
+                let spotify = &mut self.spotify;
+                self.library_panel.ui(ui, &mut self.library, &mut |ui| chosen = spotify.ui(ui));
+                if let Some(action) = chosen {
+                    self.spotify.open(action);
+                }
+            }
             PanelId::Songs => self.results_panel(ui),
             PanelId::Queue => self.queue_panel(ui),
             PanelId::Player => self.player_bar(ui),
@@ -729,15 +769,17 @@ impl App {
 
             egui::ComboBox::from_id_salt("search_source")
                 .selected_text(self.search_source.label())
-                .width(104.0)
+                .width(112.0)
                 .show_ui(ui, |ui| {
-                    for source in [SearchSource::YouTube, SearchSource::Library] {
+                    for source in [SearchSource::YouTube, SearchSource::SoundCloud, SearchSource::Spotify, SearchSource::Library] {
                         ui.selectable_value(&mut self.search_source, source, source.label());
                     }
                 });
 
             let hint = match self.search_source {
                 SearchSource::YouTube => "Search YouTube, or paste a video or playlist link",
+                SearchSource::SoundCloud => "Search SoundCloud, or paste a track or set link",
+                SearchSource::Spotify => "Search Spotify (sign in under Library first)",
                 SearchSource::Library => "Search your synced songs",
             };
             let width = (ui.available_width() - 352.0).max(120.0);
@@ -853,19 +895,22 @@ impl App {
             |ui, range| {
                 for index in range {
                     let track = &self.results[index];
-                    let cover = self.thumbs.get(&track.id);
+                    let cover = self.thumbs.get_for(&track.id, track.thumbnail.as_deref());
+                    let byline = byline(track);
                     let row = track_row(
                         ui,
                         &TrackRowData {
                             index,
                             key: &track.id,
                             title: &track.title,
-                            artist: &track.channel,
+                            artist: &byline,
                             duration: track.duration,
                             cover: cover.as_ref(),
                             playing: playing_id.as_deref() == Some(track.id.as_str()),
                             animated: audio_moving,
                             liked: self.library.is_liked(&track.id),
+                            can_like: track.is_youtube(),
+                            open_label: open_label(track.source),
                             enter: entrance(now, self.list_started, index),
                         },
                     );
@@ -894,16 +939,19 @@ impl App {
                 let track = self.results[i].clone();
                 self.toggle_like(&track, origin);
             }
-            Some(ListAction::OpenInMusic(i)) => {
-                let url = music_url(&self.results[i].id);
-                if let Err(e) = webbrowser::open(&url) {
-                    self.status = format!("Could not open the browser: {e}");
+            Some(ListAction::OpenInMusic(i)) => match open_url(&self.results[i]) {
+                Some(url) => {
+                    if let Err(e) = webbrowser::open(&url) {
+                        self.status = format!("Could not open the browser: {e}");
+                    }
                 }
-            }
+                None => self.status = "This song has no web page to open.".to_owned(),
+            },
             Some(ListAction::CopyLink(i)) => {
-                let url = music_url(&self.results[i].id);
-                ctx.copy_text(url);
-                self.toasts.push(&self.ctx, ToastKind::Success, "Link copied");
+                if let Some(url) = open_url(&self.results[i]) {
+                    ctx.copy_text(url);
+                    self.toasts.push(&self.ctx, ToastKind::Success, "Link copied");
+                }
             }
             None => {}
         }
@@ -993,13 +1041,14 @@ impl App {
                 |ui, range| {
                     for index in range {
                         let track = &self.queue[index];
-                        let cover = self.thumbs.get(&track.id);
+                        let cover = self.thumbs.get_for(&track.id, track.thumbnail.as_deref());
+                        let byline = byline(track);
                         let row = widgets::queue_row(
                             ui,
                             index,
                             &track.id,
                             &track.title,
-                            &track.channel,
+                            &byline,
                             cover.as_ref(),
                             self.current == Some(index),
                         );
@@ -1225,16 +1274,17 @@ impl App {
         let mut like = None;
         ui.horizontal_centered(|ui| {
             let (art, _) = ui.allocate_exact_size(vec2(60.0, 60.0), egui::Sense::hover());
-            let texture = current.as_ref().and_then(|t| self.thumbs.get(&t.id));
+            let texture = current.as_ref().and_then(|t| self.thumbs.get_for(&t.id, t.thumbnail.as_deref()));
             widgets::cover(ui, art, texture.as_ref(), 8);
 
-            let heart_room = if current.is_some() { 44.0 } else { 0.0 };
+            let can_like = current.as_ref().is_some_and(Track::is_youtube);
+            let heart_room = if can_like { 44.0 } else { 0.0 };
             let text_width = (ui.available_width() - heart_room).max(60.0);
             ui.allocate_ui_with_layout(vec2(text_width, 64.0), Layout::top_down(Align::Min), |ui| {
                 match &current {
                     Some(track) => {
                         ui.add(egui::Label::new(RichText::new(&track.title).size(15.0).strong()).truncate());
-                        ui.add(egui::Label::new(RichText::new(&track.channel).color(theme::text_dim())).truncate());
+                        ui.add(egui::Label::new(RichText::new(byline(track)).color(theme::text_dim())).truncate());
                     }
                     None => {
                         ui.label(RichText::new("Nothing playing").size(15.0).strong());
@@ -1247,7 +1297,7 @@ impl App {
                 }
             });
 
-            if let Some(track) = &current {
+            if let Some(track) = current.as_ref().filter(|t| t.is_youtube()) {
                 let liked = self.library.is_liked(&track.id);
                 let tip = widgets::like_tooltip(liked);
                 let heart = heart_button(ui, 38.0, liked).on_hover_text(tip);
@@ -1447,10 +1497,35 @@ fn open_library_cache() -> (CacheHandle, Option<String>) {
 
 /// Library tracks play through the same yt-dlp path as search results.
 fn into_playable(track: models::Track) -> Track {
-    Track { id: track.video_id, title: track.title, channel: track.artist, duration: track.duration }
+    Track::youtube(track.video_id, track.title, track.artist, track.duration)
 }
 
 /// Where a song can be opened in YouTube Music (to like it there, for example).
+/// The artist line of a row; songs from other sites say where they are from.
+fn byline(track: &Track) -> String {
+    match track.source {
+        Source::YouTube => track.channel.clone(),
+        other if track.channel.is_empty() => other.label().to_owned(),
+        other => format!("{} · {}", track.channel, other.label()),
+    }
+}
+
+fn open_label(source: Source) -> &'static str {
+    match source {
+        Source::YouTube => "Open in YouTube Music",
+        Source::SoundCloud => "Open on SoundCloud",
+        Source::Spotify => "Open in Spotify",
+    }
+}
+
+/// The song's own page, where it has one.
+fn open_url(track: &Track) -> Option<String> {
+    match track.source {
+        Source::YouTube => Some(music_url(&track.id)),
+        _ => track.page_url.clone(),
+    }
+}
+
 fn music_url(video_id: &str) -> String {
     format!("https://music.youtube.com/watch?v={video_id}")
 }
@@ -1477,13 +1552,30 @@ mod tests {
     }
 
     #[test]
-    fn track_conversions_keep_the_playable_fields() {
-        let playable = Track {
-            id: "abc".into(),
-            title: "Song".into(),
-            channel: "Artist".into(),
-            duration: Some(Duration::from_secs(200)),
+    fn rows_say_where_a_song_is_from_and_where_to_open_it() {
+        let youtube = Track::youtube("abc".into(), "T".into(), "Chan".into(), None);
+        assert_eq!(byline(&youtube), "Chan", "YouTube songs need no label");
+        assert_eq!(open_url(&youtube).as_deref(), Some("https://music.youtube.com/watch?v=abc"));
+        assert_eq!(open_label(Source::YouTube), "Open in YouTube Music");
+
+        let soundcloud = Track {
+            source: Source::SoundCloud,
+            page_url: Some("https://soundcloud.com/a/b".into()),
+            ..Track::youtube("sc-1".into(), "T".into(), "Fox".into(), None)
         };
+        assert_eq!(byline(&soundcloud), "Fox · SoundCloud");
+        assert_eq!(open_url(&soundcloud).as_deref(), Some("https://soundcloud.com/a/b"));
+
+        let nameless = Track { channel: String::new(), ..soundcloud.clone() };
+        assert_eq!(byline(&nameless), "SoundCloud");
+        let no_page = Track { page_url: None, ..soundcloud };
+        assert_eq!(open_url(&no_page), None);
+        assert!(!no_page.is_youtube());
+    }
+
+    #[test]
+    fn track_conversions_keep_the_playable_fields() {
+        let playable = Track::youtube("abc".into(), "Song".into(), "Artist".into(), Some(Duration::from_secs(200)));
         let model = into_model(&playable);
         assert_eq!((model.video_id.as_str(), model.artist.as_str()), ("abc", "Artist"));
         assert_eq!(into_playable(model), playable);

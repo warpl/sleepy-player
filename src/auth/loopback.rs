@@ -35,8 +35,14 @@ enum Callback {
 
 impl LoopbackServer {
     /// Binds an ephemeral port on the loopback interface only.
+    #[cfg(test)]
     pub async fn bind() -> std::io::Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        Self::bind_port(0).await
+    }
+
+    /// Binds `port` (0 for any free one) on the loopback interface only.
+    pub async fn bind_port(port: u16) -> std::io::Result<Self> {
+        let listener = TcpListener::bind(("127.0.0.1", port)).await?;
         let port = listener.local_addr()?.port();
         Ok(Self { listener, port })
     }

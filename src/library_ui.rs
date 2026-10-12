@@ -21,7 +21,8 @@ enum Nav {
 }
 
 impl LibraryPanel {
-    pub fn ui(&mut self, ui: &mut egui::Ui, library: &mut Library) {
+    /// `extra` draws more sections under the playlists, inside the same scroll area.
+    pub fn ui(&mut self, ui: &mut egui::Ui, library: &mut Library, extra: &mut dyn FnMut(&mut egui::Ui)) {
         ui.label(RichText::new("Library").size(18.0).strong());
         ui.add_space(8.0);
 
@@ -52,7 +53,7 @@ impl LibraryPanel {
             library.set_music_only(music_only);
         }
         ui.add_space(10.0);
-        self.nav(ui, library);
+        self.nav(ui, library, extra);
     }
 
     fn setup_form(&mut self, ui: &mut egui::Ui, library: &mut Library) {
@@ -166,19 +167,21 @@ impl LibraryPanel {
         });
     }
 
-    fn nav(&mut self, ui: &mut egui::Ui, library: &mut Library) {
+    fn nav(&mut self, ui: &mut egui::Ui, library: &mut Library, extra: &mut dyn FnMut(&mut egui::Ui)) {
         let mut action = None;
         let view = library.view().clone();
         let snapshot = library.snapshot();
 
-        if snapshot.playlists.is_empty() && snapshot.liked_count == 0 && snapshot.subscriptions.is_empty() {
-            ui.label(RichText::new("Nothing synced yet.").color(theme::text_dim()));
-            return;
-        }
+        let nothing = snapshot.playlists.is_empty() && snapshot.liked_count == 0 && snapshot.subscriptions.is_empty();
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
 
+            if nothing {
+                ui.label(RichText::new("Nothing synced yet.").color(theme::text_dim()));
+                extra(ui);
+                return;
+            }
             let liked = snapshot.liked_count.to_string();
             if nav_item(ui, "Liked songs", Some(&liked), view == View::Liked).clicked() {
                 action = Some(Nav::Liked);
@@ -211,6 +214,7 @@ impl LibraryPanel {
                     }
                 });
             }
+            extra(ui);
         });
 
         match action {

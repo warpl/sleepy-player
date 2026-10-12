@@ -15,6 +15,7 @@ mod layout;
 mod library_ui;
 mod media_keys;
 mod settings;
+mod spotify_ui;
 mod theme;
 mod theme_ui;
 mod thumbs;

@@ -64,9 +64,12 @@ impl Thumbnails {
         }
     }
 
-    /// The art for `video_id` if it has loaded. The first call starts the
-    /// download; the UI is repainted when it finishes.
-    pub fn get(&self, video_id: &str) -> Option<TextureHandle> {
+    /// The art for `key` if it has loaded; the first call starts the download
+    /// and the UI is repainted when it finishes. The art is the YouTube
+    /// thumbnail for a video id, or lives at `url` as SoundCloud and Spotify
+    /// covers do.
+    pub fn get_for(&self, key: &str, url: Option<&str>) -> Option<TextureHandle> {
+        let video_id = key;
         let mut slots = self.inner.slots.lock().unwrap_or_else(|p| p.into_inner());
         match slots.get(video_id) {
             Some(Slot::Ready(texture, _)) => return Some(texture.clone()),
@@ -83,8 +86,9 @@ impl Thumbnails {
 
         let inner = Arc::clone(&self.inner);
         let id = video_id.to_owned();
+        let url = url.map(str::to_owned);
         self.inner.rt.spawn(async move {
-            let slot = match inner.fetch(&id).await {
+            let slot = match inner.fetch(&id, url).await {
                 Some((texture, color)) => Slot::Ready(texture, color),
                 None => Slot::Failed,
             };
@@ -96,9 +100,9 @@ impl Thumbnails {
 }
 
 impl Inner {
-    async fn fetch(&self, video_id: &str) -> Option<(TextureHandle, Color32)> {
+    async fn fetch(&self, video_id: &str, url: Option<String>) -> Option<(TextureHandle, Color32)> {
         let _permit = self.permits.acquire().await.ok()?;
-        let url = format!("{}/{video_id}/mqdefault.jpg", self.base);
+        let url = url.unwrap_or_else(|| format!("{}/{video_id}/mqdefault.jpg", self.base));
         let response = self.http.get(url).send().await.ok()?.error_for_status().ok()?;
         let bytes = response.bytes().await.ok()?;
 

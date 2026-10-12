@@ -7,6 +7,7 @@ src/
   lib.rs            crate `ytmusic_core`
   models.rs         Playlist, Track, Channel, Privacy
   config.rs         GoogleConfig: client ID/secret from the environment or config.json
+  spotify/          SpotifyClient (official Web API), SpotifyConfig, track/playlist parsing
   library.rs        Library: GUI-free controller (auth state, sync, cache reads, sign-out)
   auth/
     mod.rs          AuthError, Google Cloud setup checklist
@@ -36,6 +37,7 @@ src/
   layout.rs         panel layout model and geometry (pure, unit tested)
   app/dock.rs       dock host: docked/floating panels, drag state machine, layout menu
   app/queue_ops.rs  inserting and reordering the queue
+  spotify_ui.rs     Spotify sidebar section, sign-in state, async loading
   media_keys.rs     OS media keys and now-playing tile (souvlaki: SMTC / MPRIS)
   video.rs          ffmpeg decoder thread, frame pacing, VideoPlayer state machine
   widgets.rs        shape-drawn icons, song/queue rows, nav items, toggle switch
@@ -149,6 +151,20 @@ it. Dragging is driven by the global pointer state rather than one widget, so a 
 its dock and carry on as a floating window in the same gesture. egui remembers panel sizes by
 id, so ids include a `generation` counter that is bumped when the layout is replaced from
 outside (presets, reset); otherwise egui would keep the old sizes.
+
+### Sources
+
+A playable `Track` carries a `Source`. Its `id` is unique across sources (a YouTube video id as is,
+`sc-<id>` for SoundCloud, `sp-<id>` for Spotify) and doubles as the cached audio file's name, so the
+download map, thumbnails and queue need no special cases. `ytdlp::fetch_audio` branches on the
+source: YouTube downloads the video's audio, SoundCloud downloads from the track page, and Spotify
+first runs `best_match` over a YouTube search for "artist - title audio" (length within 25 %, title
+and artist present, penalizing live/cover/remix/instrumental versions the song is not) and then
+downloads the winner. The OAuth code is shared with Google's: `OAuthConfig::spotify` sets the
+endpoints, scopes, the fixed redirect port 8888 and no client secret, and `store_for` keeps the
+tokens under their own keyring entry or file. The Spotify client refreshes tokens on 401, waits
+out `429 Retry-After`, follows pages by offset, and tries `playlists/{id}/items` before falling back
+to `/tracks` because Spotify has been renaming that endpoint.
 
 ### Media keys
 

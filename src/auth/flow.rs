@@ -23,7 +23,7 @@ pub async fn login(
     cancel: &CancellationToken,
     on_url: impl FnOnce(&Url),
 ) -> Result<TokenSet, AuthError> {
-    let server = LoopbackServer::bind().await?;
+    let server = LoopbackServer::bind_port(oauth.redirect_port()).await?;
     let redirect_uri = server.redirect_uri();
     let pkce = Pkce::generate();
     let state = random_token(16);

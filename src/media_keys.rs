@@ -133,7 +133,10 @@ impl MediaKeys {
         let Some(controls) = &mut self.controls else { return };
         let plan = self.sync.plan(Instant::now(), track.map(|t| t.id.as_str()), state, position);
         if plan.metadata {
-            let cover = track.map(|t| format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", t.id));
+            let cover = track.map(|t| match &t.thumbnail {
+                Some(url) => url.clone(),
+                None => format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", t.id),
+            });
             let _ = controls.set_metadata(MediaMetadata {
                 title: track.map(|t| t.title.as_str()),
                 artist: track.map(|t| t.channel.as_str()),
