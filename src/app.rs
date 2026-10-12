@@ -425,7 +425,8 @@ impl App {
         }
         if liked {
             if !self.results.iter().any(|t| t.id == track.id) {
-                self.results.push(track.clone());
+                // A new like goes on top, like the newest like everywhere else.
+                self.results.insert(0, track.clone());
             }
         } else {
             self.results.retain(|t| t.id != track.id);
@@ -437,11 +438,8 @@ impl App {
     fn show_library_tracks(&mut self, title: String, tracks: Vec<models::Track>) {
         self.searching = false;
         self.status.clear();
-        self.results = tracks.into_iter().map(into_playable).collect();
-        if title == LIKED_TITLE {
-            // Songs liked from SoundCloud join the ones liked on YouTube.
-            self.results.extend(self.local_likes.tracks().iter().cloned());
-        }
+        let tracks: Vec<Track> = tracks.into_iter().map(into_playable).collect();
+        self.results = if title == LIKED_TITLE { liked_list(self.local_likes.tracks(), tracks) } else { tracks };
         self.results_title = title;
         self.results_from_library = true;
         self.list_epoch += 1;
@@ -1526,6 +1524,13 @@ fn byline(track: &Track) -> String {
     }
 }
 
+/// The "Liked songs" list: songs liked in the app (newest first) above the ones
+/// liked on YouTube, so a song you just liked is at the top. YouTube's likes
+/// carry no times to interleave with, so they keep their own order below.
+fn liked_list(local: &[Track], youtube: Vec<Track>) -> Vec<Track> {
+    local.iter().cloned().chain(youtube).collect()
+}
+
 /// Hover text for a song's heart.
 fn like_tip(track: &Track, liked: bool) -> &'static str {
     match (track.source, liked) {
@@ -1595,6 +1600,17 @@ mod tests {
         let no_page = Track { page_url: None, ..soundcloud };
         assert_eq!(open_url(&no_page), None);
         assert!(!no_page.is_youtube());
+    }
+
+    #[test]
+    fn app_likes_sit_on_top_of_the_liked_list_newest_first() {
+        let sc = |n: u32| Track { source: Source::SoundCloud, ..Track::youtube(format!("sc-{n}"), format!("S{n}"), String::new(), None) };
+        let yt = |id: &str| Track::youtube(id.into(), id.into(), String::new(), None);
+        // `local_likes` keeps the newest like first.
+        let list = liked_list(&[sc(2), sc(1)], vec![yt("a"), yt("b")]);
+        let ids: Vec<_> = list.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["sc-2", "sc-1", "a", "b"]);
+        assert_eq!(liked_list(&[], vec![yt("a")]).len(), 1);
     }
 
     #[test]
