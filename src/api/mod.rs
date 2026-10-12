@@ -58,8 +58,9 @@ pub enum ApiError {
     QuotaExceeded,
     #[error("YouTube refused the request: {0}")]
     Forbidden(String),
-    #[error("resource not found")]
-    NotFound,
+    /// What YouTube could not find: the request and the reason it gave.
+    #[error("YouTube could not find {0}")]
+    NotFound(String),
     #[error("YouTube API error {status}: {message}")]
     Http { status: u16, message: String },
     #[error("unexpected response: {0}")]
@@ -137,9 +138,16 @@ impl YtMusicClient {
 
     /// The user's own and saved playlists. Cost: 1 unit per 50 playlists.
     pub async fn my_playlists(&self) -> Result<Vec<Playlist>, ApiError> {
-        let items: Vec<PlaylistDto> = self
+        let items: Vec<PlaylistDto> = match self
             .get_all("playlists", &[("part", "snippet,contentDetails,status"), ("mine", "true")])
-            .await?;
+            .await
+        {
+            Ok(items) => items,
+            // An account that has never had a YouTube channel has no playlists,
+            // and YouTube answers "channel not found" instead of an empty list.
+            Err(ApiError::NotFound(_)) => Vec::new(),
+            Err(other) => return Err(other),
+        };
         Ok(items.into_iter().map(Playlist::from).collect())
     }
 
@@ -168,7 +176,7 @@ impl YtMusicClient {
         };
         match self.playlist_tracks(&likes).await {
             // An account that never liked anything may have no such playlist.
-            Err(ApiError::NotFound) => Ok(Vec::new()),
+            Err(ApiError::NotFound(_)) => Ok(Vec::new()),
             other => other,
         }
     }
@@ -229,7 +237,7 @@ impl YtMusicClient {
         match page.items.into_iter().next() {
             Some(item) if item.rating == "like" => Ok(Rating::Like),
             Some(_) => Ok(Rating::None),
-            None => Err(ApiError::NotFound),
+            None => Err(ApiError::NotFound("the video".to_owned())),
         }
     }
 
@@ -343,7 +351,10 @@ impl YtMusicClient {
                 tokio::time::sleep(self.retry_delay * 2u32.pow(attempt - 1)).await;
                 continue;
             }
-            return Err(error);
+            return Err(match error {
+                ApiError::NotFound(detail) => ApiError::NotFound(format!("\"{endpoint}\" ({detail})")),
+                other => other,
+            });
         }
     }
 }
@@ -356,7 +367,10 @@ fn classify_error(status: StatusCode, body: &str) -> ApiError {
 
     match status {
         StatusCode::UNAUTHORIZED => ApiError::Auth(AuthError::ReauthRequired),
-        StatusCode::NOT_FOUND => ApiError::NotFound,
+        StatusCode::NOT_FOUND => {
+            let detail = if reason.is_empty() { message } else if message.is_empty() { reason } else { format!("{reason}: {message}") };
+            ApiError::NotFound(detail)
+        }
         StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
             if matches!(reason.as_str(), "quotaExceeded" | "dailyLimitExceeded" | "rateLimitExceeded") =>
         {

@@ -319,7 +319,7 @@ async fn get_rating_reports_like_none_and_unknown_videos() {
     assert_eq!(client.get_rating("liked").await.unwrap(), Rating::Like);
     assert_eq!(client.get_rating("plain").await.unwrap(), Rating::None);
     assert_eq!(client.get_rating("disliked").await.unwrap(), Rating::None);
-    assert!(matches!(client.get_rating("gone").await, Err(ApiError::NotFound)));
+    assert!(matches!(client.get_rating("gone").await, Err(ApiError::NotFound(_))));
     assert_eq!(endpoint(&api.requests()[0]), "videos/getRating");
 }
 
@@ -397,4 +397,24 @@ async fn http_errors_without_a_json_body_still_say_what_happened() {
         ApiError::Http { status: 411, message } => assert_eq!(message, "Length Required"),
         other => panic!("got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn an_account_without_a_channel_has_no_playlists_instead_of_an_error() {
+    let api = MockServer::start(|_| {
+        (404, r#"{"error":{"code":404,"message":"Channel not found.","errors":[{"reason":"channelNotFound"}]}}"#.into())
+    })
+    .await;
+    assert!(client_for(&api, None, "tok").my_playlists().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_not_found_error_says_which_request_and_why() {
+    let api = MockServer::start(|_| {
+        (404, r#"{"error":{"code":404,"message":"Playlist not found.","errors":[{"reason":"playlistNotFound"}]}}"#.into())
+    })
+    .await;
+    let error = client_for(&api, None, "tok").playlist_tracks("PLgone").await.unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains("playlistItems") && text.contains("playlistNotFound"), "{text}");
 }

@@ -475,7 +475,7 @@ impl Library {
                     match result {
                         Ok(report) if report.failed.is_empty() => self.message = None,
                         Ok(report) => {
-                            self.message = Some(format!("{} item(s) could not be synced.", report.failed.len()));
+                            self.message = Some(format!("{} item(s) could not be synced: {}", report.failed.len(), report.failed[0].1));
                         }
                         Err(SyncError::Cancelled) => {}
                         Err(SyncError::Api(ApiError::Auth(_))) => {
