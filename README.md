@@ -36,6 +36,42 @@ so no ffmpeg is needed for playback. **Watching video needs `ffmpeg` on your `PA
 cargo run --release
 ```
 
+### On a Mac
+
+Sleepy Player runs on macOS 11 or later, on Apple silicon and Intel. You need the tools once:
+
+```sh
+xcode-select --install                       # compiler tools
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+brew install yt-dlp ffmpeg                   # ffmpeg is only for video
+```
+
+Then either `cargo run --release`, or make a real app and installer:
+
+```sh
+packaging/macos/bundle.sh              # for this Mac
+packaging/macos/bundle.sh --universal  # Apple silicon and Intel in one app
+```
+
+That creates `target/macos/Sleepy Player.app` and a `.dmg`. Drag the app to Applications. The app
+is not signed with an Apple developer certificate, so on another Mac the first launch needs
+**right-click, Open** (or `xattr -cr "/Applications/Sleepy Player.app"`). An app opened from
+Finder does not see your shell's `PATH`, so the app also looks in `/opt/homebrew/bin` and
+`/usr/local/bin` for `yt-dlp` and `ffmpeg`. Differences from Windows and Linux: shortcuts use
+**⌘** where they use Ctrl, settings live in `~/Library/Application Support/ytmusic`, the cache in
+`~/Library/Caches/ytmusic`, and tokens in the Keychain. The play/pause, next and previous keys
+control the player through the macOS media controls.
+
+The `.github/workflows/build.yml` workflow builds the macOS `.dmg`, a Windows `.exe` and a Linux
+binary on GitHub's own machines (Actions tab, or push a tag such as `v0.1.0` to attach them to a
+release).
+
+### iOS
+
+There is no iPhone or iPad version. Apps on iOS cannot start other programs, and this app plays
+music by running `yt-dlp` and `ffmpeg`; the desktop interface is also built for a mouse. See
+`docs/ARCHITECTURE.md` for what an iOS app would need.
+
 The program is `sleepy-player` (`sleepy-player.exe` on Windows). The folders it keeps your
 sign-in, library cache, settings and themes in are still named `ytmusic`, so nothing is lost
 by the rename.

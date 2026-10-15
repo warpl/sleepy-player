@@ -78,6 +78,7 @@ impl Decoder {
         let fps = fps.clamp(1.0, MAX_FPS);
         let mut command = Command::new(ffmpeg_bin());
         command
+            .env("PATH", ytdlp::tool_path())
             .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
             .args(["-ss", &format!("{:.3}", start.as_secs_f64())])
             .arg("-i")

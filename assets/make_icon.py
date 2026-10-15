@@ -151,7 +151,9 @@ def main():
     img.resize((128, 128), Image.LANCZOS).save(os.path.join(OUT, "icon-128.png"))
     sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
     big.save(os.path.join(OUT, "icon.ico"), sizes=sizes)
-    print("wrote icon-512.png, icon-128.png, icon.ico")
+    # macOS wants the whole ladder up to 1024 px (512 px at 2x), made from the big drawing.
+    img.resize((1024, 1024), Image.LANCZOS).save(os.path.join(OUT, "icon.icns"))
+    print("wrote icon-512.png, icon-128.png, icon.ico, icon.icns")
 
 
 main()

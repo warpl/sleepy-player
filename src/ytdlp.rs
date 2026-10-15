@@ -64,11 +64,35 @@ fn ytdlp_bin() -> String {
     std::env::var("YTDLP").unwrap_or_else(|_| "yt-dlp".to_owned())
 }
 
+/// Folders where Homebrew and MacPorts put tools such as `yt-dlp` and `ffmpeg`.
+const MAC_TOOL_DIRS: [&str; 3] = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"];
+
+/// `path` with `extra` added at the end, each folder once.
+fn path_with(path: Option<std::ffi::OsString>, extra: &[&str]) -> std::ffi::OsString {
+    let mut dirs: Vec<PathBuf> = path.map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    for dir in extra {
+        let dir = PathBuf::from(dir);
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    std::env::join_paths(dirs).unwrap_or_default()
+}
+
+/// The `PATH` for helper programs. An app opened from Finder starts with a bare
+/// `PATH` that lacks Homebrew, so `yt-dlp` and `ffmpeg` would not be found even
+/// though they work in Terminal; the usual folders are added on macOS.
+pub fn tool_path() -> std::ffi::OsString {
+    let extra: &[&str] = if cfg!(target_os = "macos") { &MAC_TOOL_DIRS } else { &[] };
+    path_with(std::env::var_os("PATH"), extra)
+}
+
 /// A `yt-dlp` command that does not flash a console window on Windows, where
 /// this app has no console of its own.
 fn command() -> Command {
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut command = Command::new(ytdlp_bin());
+    command.env("PATH", tool_path());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -410,6 +434,19 @@ mod tests {
         let json = r#"{"id": "soundcloud:tracks:77/../x", "title": "t", "ie_key": "Soundcloud", "url": "https://soundcloud.com/a/b"}"#;
         let track = parse_tracks(json).unwrap().remove(0);
         assert!(check_id(&track.id).is_ok(), "{}", track.id);
+    }
+
+    #[test]
+    fn homebrew_folders_are_added_once_to_a_bare_path() {
+        let bare = Some(std::ffi::OsString::from("/usr/bin:/bin"));
+        let joined = path_with(bare, &MAC_TOOL_DIRS);
+        let dirs: Vec<_> = std::env::split_paths(&joined).map(|p| p.to_string_lossy().into_owned()).collect();
+        assert_eq!(dirs, ["/usr/bin", "/bin", "/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"]);
+
+        let already = Some(std::ffi::OsString::from("/opt/homebrew/bin:/usr/bin"));
+        let dirs: Vec<_> = std::env::split_paths(&path_with(already, &["/opt/homebrew/bin"])).collect();
+        assert_eq!(dirs.len(), 2, "no duplicates");
+        assert!(path_with(None, &[]).is_empty(), "no PATH and nothing to add stays empty");
     }
 
     #[test]

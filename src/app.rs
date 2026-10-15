@@ -529,7 +529,7 @@ impl App {
         let press = |m: M, key: Key| ctx.input_mut(|i| i.consume_key(m, key));
 
         // These work even while typing in the search box.
-        if press(M::CTRL, Key::F) || (!typing && press(M::NONE, Key::Slash)) {
+        if press(M::COMMAND, Key::F) || (!typing && press(M::NONE, Key::Slash)) {
             ctx.memory_mut(|m| m.request_focus(search_box_id()));
         }
         if press(M::NONE, Key::F1) || (!typing && press(M::SHIFT, Key::Slash)) {
@@ -542,10 +542,10 @@ impl App {
         if press(M::NONE, Key::Space) {
             self.toggle_pause();
         }
-        if press(M::CTRL, Key::ArrowRight) {
+        if press(M::COMMAND, Key::ArrowRight) {
             self.next(ctx);
         }
-        if press(M::CTRL, Key::ArrowLeft) {
+        if press(M::COMMAND, Key::ArrowLeft) {
             self.previous(ctx);
         }
         let skip = if press(M::NONE, Key::ArrowRight) {
@@ -693,18 +693,20 @@ impl App {
     }
 
     fn shortcuts_window(&mut self, ctx: &egui::Context) {
-        const KEYS: [(&str, &str); 11] = [
-            ("Space", "Play / pause"),
-            ("← →", "Seek 5 seconds"),
-            ("Ctrl + ← →", "Previous / next song"),
-            ("↑ ↓", "Volume"),
-            ("M", "Mute"),
-            ("L", "Like the current song"),
-            ("V", "Show / hide the video"),
-            ("/  or  Ctrl + F", "Search"),
-            ("F1  or  ?", "This help"),
-            ("Drag a song", "Drop it on Up next to queue it"),
-            ("Drag a panel's handle", "Move, float or dock it"),
+        // ⌘ on a Mac, Ctrl elsewhere: the key egui calls "command".
+        let cmd = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
+        let keys: [(String, &str); 11] = [
+            ("Space".into(), "Play / pause"),
+            ("← →".into(), "Seek 5 seconds"),
+            (format!("{cmd} + ← →"), "Previous / next song"),
+            ("↑ ↓".into(), "Volume"),
+            ("M".into(), "Mute"),
+            ("L".into(), "Like the current song"),
+            ("V".into(), "Show / hide the video"),
+            (format!("/  or  {cmd} + F"), "Search"),
+            ("F1  or  ?".into(), "This help"),
+            ("Drag a song".into(), "Drop it on Up next to queue it"),
+            ("Drag a panel's handle".into(), "Move, float or dock it"),
         ];
         let mut open = self.shortcuts_open;
         egui::Window::new("Keyboard & mouse")
@@ -714,9 +716,9 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 egui::Grid::new("shortcuts").num_columns(2).spacing([28.0, 8.0]).show(ui, |ui| {
-                    for (keys, what) in KEYS {
+                    for (keys, what) in &keys {
                         ui.label(RichText::new(keys).strong().color(theme::accent()));
-                        ui.label(what);
+                        ui.label(*what);
                         ui.end_row();
                     }
                 });

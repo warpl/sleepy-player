@@ -190,6 +190,31 @@ track load restarts the decoder at the new position; changing quality keeps the 
 until the first new frame arrives. Qualities are named by the short side of the picture
 (`VideoFormat::quality`), so vertical and wide videos share one menu.
 
+## Platforms
+
+Windows, Linux and macOS share all of the code; the differences are small and listed here.
+
+- **Paths:** `dirs` gives each system's own config and cache folders (`%APPDATA%`, `~/.config`,
+  `~/Library/Application Support`).
+- **Tokens:** the OS credential store (Windows Credential Manager, Secret Service, macOS Keychain) with
+  a 0600 file fallback; the `keyring` crate's default features cover all three.
+- **Media keys:** souvlaki uses SMTC on Windows, MPRIS on Linux and the media remote commands on macOS.
+- **Shortcuts:** egui's `Modifiers::COMMAND` is Ctrl on Windows and Linux and ⌘ on macOS.
+- **Helper programs:** `ytdlp::tool_path` adds Homebrew's folders to `PATH` on macOS for `yt-dlp` and
+  `ffmpeg`, because an app started from Finder has a bare `PATH`.
+- **Packaging:** `build.rs` embeds the icon in the Windows `.exe`; `packaging/macos/bundle.sh` makes the
+  `.app` (icon from `assets/icon.icns`, `Info.plist`) and a `.dmg`; `.github/workflows/build.yml` runs
+  both on GitHub's runners.
+
+### Why there is no iOS version
+
+Three things stop a port: iOS does not let an app launch other programs, and playback and search here
+are `yt-dlp` and `ffmpeg` processes; the interface is built for a mouse, keyboard and floating windows;
+and Apple's rules restrict apps that download YouTube audio outside YouTube's own player. The parts
+that would carry over are in `ytmusic_core` (Google sign-in, library sync, likes, the SQLite cache),
+which is plain HTTP and SQLite. An iOS app would use that core with a phone interface and play through
+YouTube's official embedded player. It has to be built with Xcode on a Mac.
+
 ## Cache
 
 SQLite (`rusqlite`, bundled), WAL mode, schema version in `PRAGMA user_version`
