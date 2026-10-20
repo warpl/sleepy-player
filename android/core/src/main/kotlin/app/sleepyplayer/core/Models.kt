@@ -46,4 +46,19 @@ data class Track(
         }
 }
 
+/** The "Music only" rule: a video known not to be music is hidden; one with no category yet stays. */
+val Track.isMusic: Boolean get() = categoryId == null || categoryId == MUSIC_CATEGORY
+
+const val MUSIC_CATEGORY = "10"
+
+fun List<Track>.musicOnly(): List<Track> = filter { it.isMusic }
+
+/**
+ * Where to play a song from without downloading it first: a direct audio address from yt-dlp, the
+ * headers it must be fetched with, and when yt-dlp found it (these addresses expire after some hours).
+ */
+data class StreamInfo(val url: String, val headers: Map<String, String>, val fetchedAtSec: Long) {
+    fun isFresh(nowSec: Long, maxAgeSec: Long = 5 * 3600): Boolean = nowSec - fetchedAtSec < maxAgeSec
+}
+
 data class Playlist(val id: String, val title: String, val count: Int)

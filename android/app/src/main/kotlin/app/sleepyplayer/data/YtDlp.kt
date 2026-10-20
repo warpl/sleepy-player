@@ -2,6 +2,7 @@ package app.sleepyplayer.data
 
 import android.content.Context
 import app.sleepyplayer.core.Source
+import app.sleepyplayer.core.StreamInfo
 import app.sleepyplayer.core.Track
 import app.sleepyplayer.core.YtDlpJson
 import com.yausername.ffmpeg.FFmpeg
@@ -44,7 +45,7 @@ class YtDlp(private val context: Context) {
     }
 
     /** Searches [source], or opens a pasted link. Blocking. */
-    fun search(source: Source, input: String, limit: Int = 30): List<Track> {
+    fun search(source: Source, input: String, limit: Int = 20): List<Track> {
         await()
         val request = YoutubeDLRequest(YtDlpJson.searchTarget(source, input, limit)).apply {
             addOption("-J")
@@ -56,15 +57,37 @@ class YtDlp(private val context: Context) {
         return YtDlpJson.parseTracks(out)
     }
 
+    /** The page to ask yt-dlp about, and the audio format to ask for. */
+    private fun whereFrom(track: Track): Pair<String, String> = when (track.source) {
+        Source.YOUTUBE -> "https://www.youtube.com/watch?v=${track.id}" to "bestaudio[ext=m4a]/bestaudio"
+        Source.SOUNDCLOUD -> (track.pageUrl ?: throw IOException("This SoundCloud song has no link to download from")) to
+            // Plain https files only: a player can stream those as they are.
+            "bestaudio[protocol=https][ext=mp3]/bestaudio[protocol=https]/bestaudio"
+    }
+
+    /**
+     * Where [track]'s audio can be streamed from, without downloading it: the direct address that yt-dlp
+     * finds (a second or two, mostly yt-dlp starting up and asking YouTube), or null when the only
+     * choice is a playlist format that has to be downloaded. Blocking.
+     */
+    fun streamInfo(track: Track): StreamInfo? {
+        await()
+        val (url, format) = whereFrom(track)
+        val request = YoutubeDLRequest(url).apply {
+            addOption("-J")
+            addOption("-f", format)
+            addOption("--no-playlist")
+            addOption("--no-warnings")
+        }
+        val out = YoutubeDL.getInstance().execute(request).out
+        return YtDlpJson.parseStream(out, System.currentTimeMillis() / 1000)
+    }
+
     /** The song's audio on disk, downloading it first if needed. Blocking, and slow the first time. */
     fun audioFile(track: Track): File {
         cached(track)?.let { return it }
         await()
-        val (url, format) = when (track.source) {
-            Source.YOUTUBE -> "https://www.youtube.com/watch?v=${track.id}" to "bestaudio[ext=m4a]/bestaudio"
-            Source.SOUNDCLOUD -> (track.pageUrl ?: throw IOException("This SoundCloud song has no link to download from")) to
-                "bestaudio[ext=mp3]/bestaudio[ext=m4a]/bestaudio"
-        }
+        val (url, format) = whereFrom(track)
         val request = YoutubeDLRequest(url).apply {
             addOption("-f", format)
             addOption("--no-playlist")

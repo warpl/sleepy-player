@@ -220,7 +220,7 @@ notification, Bluetooth buttons and Android Auto. A queued song carries only its
 a `ResolvingDataSource` finds the audio when the player reaches it, downloading it with yt-dlp first, using the
 `TrackRegistry` to turn the id back into a source and page address. Android Auto browses the service's tree
 (Liked songs, Playlists, search) and sends only the id of the song picked, so `onSetMediaItems` queues the rest
-of the list it came from. The manifest's `automotive_app_desc` declaring `media` is what makes the app appear.
+of the list it came from. Starting is fast because nothing is downloaded first: `YtDlp.streamInfo` runs `yt-dlp -J` with one audio format chosen and `YtDlpJson.parseStream` takes the direct https address and its headers from the output (playlist formats such as HLS are refused, and those songs are downloaded instead). `StreamResolver` runs these lookups on a small pool, remembers each for five hours, never asks twice for a song already being looked up, and is fed the chosen song and the next two as soon as a list is played and the next two again on every track change. The resolver sits inside a `CacheDataSource` over a 1 GB `SimpleCache` keyed by song id, so the lookup only happens on a cache miss. A stream error makes the player fall back, once, to downloading that song. The manifest's `automotive_app_desc` declaring `media` is what makes the app appear.
 
 ### Why there is no iOS version
 

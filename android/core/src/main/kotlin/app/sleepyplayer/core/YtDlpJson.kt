@@ -35,6 +35,32 @@ object YtDlpJson {
         }
     }
 
+    /**
+     * The direct audio address in `yt-dlp -J` output for one song with one format chosen, or null
+     * when there is none a player can stream as it is (playlist formats such as HLS and DASH
+     * manifests need yt-dlp to download them).
+     */
+    fun parseStream(json: String, nowSec: Long): StreamInfo? {
+        val root = try {
+            Json.parseToJsonElement(json).jsonObject
+        } catch (e: Exception) {
+            return null
+        }
+        // A format that needs merging lists its parts; the audio is the one with no video.
+        val format = root["requested_formats"]?.takeIf { it !is JsonNull }?.jsonArray
+            ?.mapNotNull { it as? JsonObject }
+            ?.let { parts -> parts.firstOrNull { it.str("vcodec") == "none" } ?: parts.singleOrNull() }
+            ?: root
+        val url = format.str("url") ?: return null
+        val protocol = format.str("protocol")
+        if (protocol != null && protocol != "https" && protocol != "http") return null
+        val headers = (format["http_headers"] as? JsonObject ?: root["http_headers"] as? JsonObject)
+            ?.mapNotNull { (k, v) -> v.takeIf { it !is JsonNull }?.jsonPrimitive?.content?.let { k to it } }
+            ?.toMap()
+            .orEmpty()
+        return StreamInfo(url, headers, nowSec)
+    }
+
     private fun parseTrack(v: JsonObject): Track? {
         val id = v.str("id") ?: return null
         val title = v.str("title") ?: "Untitled"

@@ -34,7 +34,13 @@ enum class Tab { LIBRARY, SEARCH }
 enum class ListKind { LIKED, PLAYLIST }
 
 /** A list of songs opened from the library. */
-data class OpenList(val kind: ListKind, val title: String, val tracks: List<Track>, val loading: Boolean = false)
+data class OpenList(
+    val kind: ListKind,
+    val title: String,
+    val tracks: List<Track>,
+    val loading: Boolean = false,
+    val playlistId: String? = null,
+)
 
 /** Everything the screens show, and what tapping does. The player itself lives in [PlaybackService]. */
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -42,9 +48,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = graph.repository
     private val auth = graph.auth
     private var controller: MediaController? = null
+    private val prefs = application.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
 
     val likedIds = repo.likedIds
     val playlists = repo.playlists
+    val musicOnly = repo.musicOnly
 
     var tab by mutableStateOf(Tab.LIBRARY)
     var openList by mutableStateOf<OpenList?>(null)
@@ -74,6 +82,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var showPlayer by mutableStateOf(false)
 
+    var repeatMode by mutableStateOf(Player.REPEAT_MODE_OFF)
+        private set
+    var shuffle by mutableStateOf(false)
+        private set
+
     /** The consent screen to show, when signing in needs one. The activity launches it. */
     var pendingSignIn by mutableStateOf<IntentSenderRequest?>(null)
 
@@ -90,9 +103,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             buffering = state == Player.STATE_BUFFERING
         }
 
+        override fun onRepeatModeChanged(mode: Int) {
+            repeatMode = mode
+        }
+
+        override fun onShuffleModeEnabledChanged(enabled: Boolean) {
+            shuffle = enabled
+        }
+
         override fun onPlayerError(error: PlaybackException) {
-            val why = generateSequence<Throwable>(error) { it.cause }.last().message ?: error.message
-            message = "Could not play this song: $why"
+            // The player retries once by itself (it downloads the song instead of streaming it), so
+            // only report an error that is still there a moment later.
+            viewModelScope.launch {
+                delay(3000)
+                val c = controller ?: return@launch
+                if (c.playerError != null) {
+                    val why = generateSequence<Throwable>(error) { it.cause }.last().message ?: error.message
+                    message = "Could not play this song: $why"
+                }
+            }
         }
     }
 
@@ -104,6 +133,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             controller = connected
             nowPlaying = connected.currentMediaItem?.let { graph.registry[it.mediaId] }
             playing = connected.isPlaying
+            // Repeat and shuffle are remembered between launches (unless a song is already playing).
+            if (connected.mediaItemCount == 0) {
+                connected.repeatMode = prefs.getInt(KEY_REPEAT, Player.REPEAT_MODE_OFF)
+                connected.shuffleModeEnabled = prefs.getBoolean(KEY_SHUFFLE, false)
+            }
+            repeatMode = connected.repeatMode
+            shuffle = connected.shuffleModeEnabled
         }
         // Keep the progress bar moving.
         viewModelScope.launch {
@@ -115,10 +151,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 delay(500)
             }
         }
-        // The Liked songs list follows hearts clicked anywhere.
+        // The Liked songs list follows hearts clicked anywhere, and the Music only switch.
         viewModelScope.launch {
             likedIds.collect {
                 openList?.takeIf { it.kind == ListKind.LIKED }?.let { openList = it.copy(tracks = repo.likedSongs()) }
+            }
+        }
+        viewModelScope.launch {
+            musicOnly.collect {
+                val open = openList ?: return@collect
+                if (open.kind == ListKind.LIKED) {
+                    openList = open.copy(tracks = repo.likedSongs())
+                } else {
+                    val cached = open.playlistId?.let(repo::cachedPlaylistTracks)
+                    if (cached != null) openList = open.copy(tracks = cached)
+                }
             }
         }
         if (signedIn) sync()
@@ -177,13 +224,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openPlaylist(playlist: Playlist) {
-        openList = OpenList(ListKind.PLAYLIST, playlist.title, emptyList(), loading = true)
+        // Show what was fetched before at once, if anything, and refresh it behind the scenes.
+        val before = repo.cachedPlaylistTracks(playlist.id)
+        openList = OpenList(ListKind.PLAYLIST, playlist.title, before.orEmpty(), loading = true, playlistId = playlist.id)
         viewModelScope.launch {
             try {
                 val tracks = repo.playlistTracks(playlist.id)
-                openList = OpenList(ListKind.PLAYLIST, playlist.title, tracks)
+                openList = OpenList(ListKind.PLAYLIST, playlist.title, tracks, playlistId = playlist.id)
             } catch (e: Exception) {
-                openList = null
+                if (before == null) openList = null else openList = openList?.copy(loading = false)
                 fail(e)
             }
         }
@@ -243,6 +292,47 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (durationMs > 0) c.seekTo((durationMs * fraction).toLong())
     }
 
+    fun setMusicOnly(value: Boolean) = repo.setMusicOnly(value)
+
+    fun likedCount(): Int = repo.likedSongs().size
+
+    // ---- repeat, shuffle and the queue ----
+
+    /** Off, then repeat the whole queue, then repeat the current song. */
+    fun cycleRepeat() {
+        val c = controller ?: return
+        val next = when (c.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+        c.repeatMode = next
+        prefs.edit().putInt(KEY_REPEAT, next).apply()
+    }
+
+    fun toggleShuffle() {
+        val c = controller ?: return
+        c.shuffleModeEnabled = !c.shuffleModeEnabled
+        prefs.edit().putBoolean(KEY_SHUFFLE, c.shuffleModeEnabled).apply()
+    }
+
+    /** Puts [track] right after the one playing. Starts it if nothing is playing. */
+    fun playNext(track: Track) = enqueue(track, next = true)
+
+    fun addToQueue(track: Track) = enqueue(track, next = false)
+
+    private fun enqueue(track: Track, next: Boolean) {
+        val c = controller ?: return
+        if (c.mediaItemCount == 0) {
+            play(listOf(track), 0)
+            return
+        }
+        graph.registry.put(listOf(track))
+        graph.streams.prefetch(track)
+        if (next) c.addMediaItem(c.currentMediaItemIndex + 1, track.toMediaItem()) else c.addMediaItem(track.toMediaItem())
+        message = if (next) "Playing next: ${track.title}" else "Added to the queue: ${track.title}"
+    }
+
     // ---- likes ----
 
     /** Likes or unlikes [track]. A new like opens "Liked songs" with it on top. */
@@ -265,6 +355,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 "Could not update yt-dlp: ${e.message}"
             }
         }
+    }
+
+    private companion object {
+        const val KEY_REPEAT = "repeat_mode"
+        const val KEY_SHUFFLE = "shuffle"
     }
 
     private fun fail(error: Exception) {

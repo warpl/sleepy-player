@@ -19,13 +19,22 @@ it, so the first build on your computer may show a few compile errors to fix. Se
 ## What it does
 
 - **Library:** your YouTube likes and playlists, after signing in with Google. Accounts without a
-  YouTube channel work too.
+  YouTube channel work too. The **Music only** switch hides videos known not to be music (vlogs, talks),
+  in the lists here and in the car; it is on by default, as on the desktop.
 - **Search:** YouTube or SoundCloud, or paste a link. Tap a song to play it (the rest of the list is
   queued); the first play of a song downloads it with yt-dlp, which takes a few seconds.
 - **Likes:** the heart likes a YouTube song on your account and keeps a SoundCloud song in the app.
   **Liked songs** mixes both, newest first, and opens right after you like something (like the
   desktop app).
-- **Player:** a mini player, a full player (seek, previous/next, like), and a media notification.
+- **Player:** a mini player, a full player (seek, previous/next, like, **shuffle** and **repeat** off, all or
+  one song, both remembered), and a media notification. The ⋮ menu on a song has **Play next** and
+  **Add to queue**.
+- **Fast start:** a song does not wait for a download. yt-dlp finds the song's direct audio address
+  and the player streams from it, so playing starts as soon as that is found (about a second or two,
+  most of it yt-dlp starting up). The next two songs of the queue are looked up while the current one
+  plays, so they start without a wait. What is played is also kept on disk (up to 1 GB, oldest dropped
+  first), so a song heard before starts at once and needs neither yt-dlp nor the network. If a stream
+  is ever refused, the player quietly downloads that song first and plays from the file.
 - **Android Auto:** a **Sleepy Player** entry in the car's media apps, with *Liked songs*, *Playlists*
   and voice search ("play ... on Sleepy Player").
 - **Update yt-dlp** (Library tab): YouTube changes break yt-dlp every few weeks; this fetches the newest.

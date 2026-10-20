@@ -23,14 +23,20 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -44,6 +50,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -63,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.Player
 import app.sleepyplayer.core.Playlist
 import app.sleepyplayer.core.Source
 import app.sleepyplayer.core.Track
@@ -73,6 +81,7 @@ import coil.compose.AsyncImage
 fun SleepyPlayerApp(vm: AppViewModel) {
     val likedIds by vm.likedIds.collectAsState()
     val playlists by vm.playlists.collectAsState()
+    val musicOnly by vm.musicOnly.collectAsState()
     val snackbar = remember { SnackbarHostState() }
 
     LaunchedEffect(vm.message) {
@@ -106,7 +115,7 @@ fun SleepyPlayerApp(vm: AppViewModel) {
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             when (vm.tab) {
-                Tab.LIBRARY -> LibraryScreen(vm, likedIds, playlists)
+                Tab.LIBRARY -> LibraryScreen(vm, likedIds, playlists, musicOnly)
                 Tab.SEARCH -> SearchScreen(vm, likedIds)
             }
         }
@@ -118,7 +127,7 @@ fun SleepyPlayerApp(vm: AppViewModel) {
 // ---- library ----
 
 @Composable
-private fun LibraryScreen(vm: AppViewModel, likedIds: Set<String>, playlists: List<Playlist>) {
+private fun LibraryScreen(vm: AppViewModel, likedIds: Set<String>, playlists: List<Playlist>, musicOnly: Boolean) {
     val list = vm.openList
     if (list != null) {
         Column(Modifier.fillMaxSize()) {
@@ -134,8 +143,17 @@ private fun LibraryScreen(vm: AppViewModel, likedIds: Set<String>, playlists: Li
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
         item { AccountCard(vm) }
-        item { Spacer(Modifier.height(12.dp)) }
-        item { NavRow("Liked songs", "${likedIds.size}", onClick = vm::openLiked) }
+        item {
+            // Hides videos known not to be music, as on the desktop.
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Music only", modifier = Modifier.weight(1f).padding(start = 12.dp))
+                Switch(checked = musicOnly, onCheckedChange = vm::setMusicOnly)
+            }
+        }
+        item {
+            val likedCount = remember(likedIds, musicOnly) { vm.likedCount() }
+            NavRow("Liked songs", "$likedCount", onClick = vm::openLiked)
+        }
         if (playlists.isNotEmpty()) {
             item {
                 Text("PLAYLISTS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 20.dp, bottom = 4.dp))
@@ -227,13 +245,23 @@ private fun TrackList(vm: AppViewModel, tracks: List<Track>, likedIds: Set<Strin
                 playing = vm.nowPlaying?.id == track.id,
                 onClick = { vm.play(tracks, index) },
                 onLike = { vm.toggleLike(track) },
+                onPlayNext = { vm.playNext(track) },
+                onAddToQueue = { vm.addToQueue(track) },
             )
         }
     }
 }
 
 @Composable
-private fun TrackRow(track: Track, liked: Boolean, playing: Boolean, onClick: () -> Unit, onLike: () -> Unit) {
+private fun TrackRow(
+    track: Track,
+    liked: Boolean,
+    playing: Boolean,
+    onClick: () -> Unit,
+    onLike: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -251,6 +279,14 @@ private fun TrackRow(track: Track, liked: Boolean, playing: Boolean, onClick: ()
         }
         track.durationSec?.let { Text(formatDuration(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         HeartButton(liked, onLike)
+        var menuOpen by remember { mutableStateOf(false) }
+        Box {
+            IconButton(onClick = { menuOpen = true }) { Icon(Icons.Filled.MoreVert, "More") }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(text = { Text("Play next") }, onClick = { menuOpen = false; onPlayNext() })
+                DropdownMenuItem(text = { Text("Add to queue") }, onClick = { menuOpen = false; onAddToQueue() })
+            }
+        }
     }
 }
 
@@ -337,13 +373,32 @@ private fun NowPlayingSheet(vm: AppViewModel, likedIds: Set<String>) {
                 Text(formatDuration(vm.durationMs / 1000), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
-            Row(Modifier.padding(vertical = 16.dp), horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = vm::toggleShuffle) {
+                    Icon(
+                        Icons.Filled.Shuffle,
+                        if (vm.shuffle) "Shuffle on" else "Shuffle off",
+                        tint = if (vm.shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 IconButton(onClick = vm::previous, modifier = Modifier.size(56.dp)) { Icon(Icons.Filled.SkipPrevious, "Previous", Modifier.size(36.dp)) }
                 FilledIconButton(onClick = vm::togglePlay, modifier = Modifier.size(72.dp)) {
                     if (vm.buffering) CircularProgressIndicator(Modifier.size(28.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 3.dp)
                     else Icon(if (vm.playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (vm.playing) "Pause" else "Play", Modifier.size(40.dp))
                 }
                 IconButton(onClick = vm::next, modifier = Modifier.size(56.dp)) { Icon(Icons.Filled.SkipNext, "Next", Modifier.size(36.dp)) }
+                IconButton(onClick = vm::cycleRepeat) {
+                    val on = vm.repeatMode != Player.REPEAT_MODE_OFF
+                    Icon(
+                        if (vm.repeatMode == Player.REPEAT_MODE_ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                        when (vm.repeatMode) {
+                            Player.REPEAT_MODE_ALL -> "Repeat all"
+                            Player.REPEAT_MODE_ONE -> "Repeat this song"
+                            else -> "Repeat off"
+                        },
+                        tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             Spacer(Modifier.height(24.dp))
         }

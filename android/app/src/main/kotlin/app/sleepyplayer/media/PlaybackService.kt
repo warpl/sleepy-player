@@ -5,9 +5,13 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.LibraryResult
@@ -45,14 +49,32 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
 
-        // A song is queued by id. When the player gets to it, this finds the audio: the cached
-        // file, downloaded with yt-dlp first if needed. It runs on the player's loading thread.
+        // A song is queued by id. When the player needs its audio, this finds where to read it from:
+        // normally the direct address yt-dlp found (usually looked up already, see [prefetchAhead]),
+        // otherwise a file downloaded first. It runs on the player's loading thread.
         val resolver = ResolvingDataSource.Resolver { dataSpec ->
             val id = dataSpec.uri.lastPathSegment ?: throw IOException("No song to play")
             val track = graph.registry[id] ?: throw IOException("Unknown song $id")
-            dataSpec.withUri(Uri.fromFile(graph.ytDlp.audioFile(track)))
+            val stream = graph.streams.resolve(track)
+            if (stream != null) {
+                dataSpec.buildUpon()
+                    .setUri(Uri.parse(stream.url))
+                    .setHttpRequestHeaders(stream.headers.filterKeys { !it.equals("Accept-Encoding", ignoreCase = true) })
+                    .build()
+            } else {
+                dataSpec.withUri(Uri.fromFile(graph.ytDlp.audioFile(track)))
+            }
         }
-        val dataSources = ResolvingDataSource.Factory(DefaultDataSource.Factory(this), resolver)
+        val http = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(15_000)
+        val upstream = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, http), resolver)
+        // The cache sits in front, so a song heard before starts instantly and asks yt-dlp for nothing.
+        val dataSources = CacheDataSource.Factory()
+            .setCache(MediaCache.get(this))
+            .setUpstreamDataSourceFactory(upstream)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSources))
@@ -62,7 +84,26 @@ class PlaybackService : MediaLibraryService() {
             )
             .setHandleAudioBecomingNoisy(true)
             .build()
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) = prefetchAhead(player)
+
+            override fun onPlayerError(error: PlaybackException) {
+                // Streaming failed (an address YouTube refused, say): try once more, downloading the song first.
+                val id = player.currentMediaItem?.mediaId ?: return
+                if (graph.streams.fallBackToDownload(id)) player.prepare()
+            }
+        })
         session = MediaLibrarySession.Builder(this, player, LibraryCallback()).build()
+    }
+
+    /** Looks up the next songs while the current one plays, so each starts without a wait. */
+    private fun prefetchAhead(player: Player) {
+        val next = player.nextMediaItemIndex.takeIf { it != C.INDEX_UNSET }
+        // With shuffle on, only the next song is known.
+        val after = (player.currentMediaItemIndex + 2).takeIf { !player.shuffleModeEnabled && it < player.mediaItemCount }
+        listOfNotNull(next, after).forEach { index ->
+            graph.registry[player.getMediaItemAt(index).mediaId]?.let(graph.streams::prefetch)
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
@@ -157,10 +198,14 @@ class PlaybackService : MediaLibraryService() {
                 val siblings = graph.registry.siblingsOf(id)
                 if (siblings != null) {
                     val at = siblings.indexOfFirst { it.id == id }.coerceAtLeast(0)
+                    siblings.drop(at).take(3).forEach(graph.streams::prefetch)
                     return@future MediaSession.MediaItemsWithStartPosition(siblings.map(Track::toMediaItem), at, C.TIME_UNSET)
                 }
             }
-            MediaSession.MediaItemsWithStartPosition(mediaItems.map { complete(it) }, startIndex, startPositionMs)
+            // Start looking up the chosen song and the next two right now, before the player asks.
+            val chosen = mediaItems.map { complete(it) }
+            chosen.drop(startIndex.coerceAtLeast(0)).take(3).forEach { item -> graph.registry[item.mediaId]?.let(graph.streams::prefetch) }
+            MediaSession.MediaItemsWithStartPosition(chosen, startIndex, startPositionMs)
         }
 
         override fun onAddMediaItems(

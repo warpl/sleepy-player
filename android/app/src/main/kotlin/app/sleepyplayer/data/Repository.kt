@@ -9,7 +9,9 @@ import app.sleepyplayer.core.Source
 import app.sleepyplayer.core.Track
 import app.sleepyplayer.core.YouTubeApi
 import app.sleepyplayer.core.mergeLiked
+import app.sleepyplayer.core.musicOnly as onlyMusic
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +36,20 @@ class Repository(context: Context, private val auth: GoogleAuth, private val ytD
     private var youtubeLikes: List<Track> =
         runCatching { json.decodeFromString(trackList, cacheFile.readText()) }.getOrDefault(emptyList())
 
+    private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val _musicOnly = MutableStateFlow(prefs.getBoolean(KEY_MUSIC_ONLY, true))
+    private val playlistCache = ConcurrentHashMap<String, List<Track>>()
+
+    /** Hide videos known not to be music (vlogs, talks...) from liked songs and playlists. */
+    val musicOnly: StateFlow<Boolean> = _musicOnly.asStateFlow()
+
+    fun setMusicOnly(value: Boolean) {
+        prefs.edit().putBoolean(KEY_MUSIC_ONLY, value).apply()
+        _musicOnly.value = value
+    }
+
+    private fun List<Track>.filtered(): List<Track> = if (_musicOnly.value) onlyMusic() else this
+
     private val _likedIds = MutableStateFlow(likedIdSet())
     private val _playlists = MutableStateFlow<List<Playlist>>(emptyList())
 
@@ -43,7 +59,7 @@ class Repository(context: Context, private val auth: GoogleAuth, private val ytD
 
     /** Liked songs, YouTube and SoundCloud mixed, newest first. */
     @Synchronized
-    fun likedSongs(): List<Track> = mergeLiked(localLikes.all, youtubeLikes, likeTimes::timeOf)
+    fun likedSongs(): List<Track> = mergeLiked(localLikes.all, youtubeLikes, likeTimes::timeOf).filtered()
 
     /** Fetches likes and playlists from the account. Throws if the sign-in or the network fails. */
     suspend fun refresh() = withContext(Dispatchers.IO) {
@@ -63,7 +79,12 @@ class Repository(context: Context, private val auth: GoogleAuth, private val ytD
         api.playlists().also { _playlists.value = it }
     }
 
-    suspend fun playlistTracks(id: String): List<Track> = withContext(Dispatchers.IO) { api.playlistTracks(id) }
+    /** A playlist's songs as last fetched, for showing at once while a fresh copy loads. */
+    fun cachedPlaylistTracks(id: String): List<Track>? = playlistCache[id]?.filtered()
+
+    suspend fun playlistTracks(id: String): List<Track> = withContext(Dispatchers.IO) {
+        api.playlistTracks(id).also { playlistCache[id] = it }.filtered()
+    }
 
     suspend fun search(source: Source, query: String): List<Track> =
         withContext(Dispatchers.IO) { ytDlp.search(source, query) }
@@ -102,6 +123,10 @@ class Repository(context: Context, private val auth: GoogleAuth, private val ytD
                 !wasLiked
             }
         }
+    }
+
+    private companion object {
+        const val KEY_MUSIC_ONLY = "music_only"
     }
 
     private fun likedIdSet(): Set<String> = (youtubeLikes.map { it.id } + localLikes.all.map { it.id }).toSet()

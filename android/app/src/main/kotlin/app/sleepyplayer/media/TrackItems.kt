@@ -20,6 +20,8 @@ fun Track.toMediaItem(): MediaItem =
     MediaItem.Builder()
         .setMediaId(id)
         .setUri(Uri.parse("$TRACK_SCHEME://track/$id"))
+        // What the audio cache files the song under, so a replay needs no lookup.
+        .setCustomCacheKey(id)
         .setMediaMetadata(
             MediaMetadata.Builder()
                 .setTitle(title)

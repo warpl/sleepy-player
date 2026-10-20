@@ -70,3 +70,55 @@ class YtDlpJsonTest {
         assertEquals("https://music.youtube.com/watch?v=abc", Track("abc", "t", "a").webUrl)
     }
 }
+
+class StreamingTest {
+    @Test
+    fun `a plain https format gives its address and headers`() {
+        val info = YtDlpJson.parseStream(
+            """{"id":"abc","url":"https://rr.example/audio.m4a?sig=1","protocol":"https","ext":"m4a",
+                "http_headers":{"User-Agent":"UA","Accept":"*/*"}}""",
+            nowSec = 100,
+        )!!
+        assertEquals("https://rr.example/audio.m4a?sig=1", info.url)
+        assertEquals(mapOf("User-Agent" to "UA", "Accept" to "*/*"), info.headers)
+        assertEquals(100, info.fetchedAtSec)
+    }
+
+    @Test
+    fun `playlist formats cannot be streamed as they are`() {
+        assertEquals(null, YtDlpJson.parseStream("""{"url":"https://x/a.m3u8","protocol":"m3u8_native"}""", 0))
+        assertEquals(null, YtDlpJson.parseStream("""{"url":"https://x/a","protocol":"http_dash_segments"}""", 0))
+    }
+
+    @Test
+    fun `a merged choice streams its audio part`() {
+        val info = YtDlpJson.parseStream(
+            """{"requested_formats":[
+                 {"url":"https://x/video.mp4","vcodec":"avc1","protocol":"https"},
+                 {"url":"https://x/audio.m4a","vcodec":"none","protocol":"https","http_headers":{"User-Agent":"A"}}]}""",
+            0,
+        )!!
+        assertEquals("https://x/audio.m4a", info.url)
+        assertEquals(mapOf("User-Agent" to "A"), info.headers)
+    }
+
+    @Test
+    fun `no address or bad output means no stream`() {
+        assertEquals(null, YtDlpJson.parseStream("""{"id":"abc"}""", 0))
+        assertEquals(null, YtDlpJson.parseStream("not json", 0))
+    }
+
+    @Test
+    fun `an address is trusted for a few hours`() {
+        val info = StreamInfo("https://x", emptyMap(), fetchedAtSec = 1_000)
+        assertTrue(info.isFresh(nowSec = 1_000 + 3600))
+        assertTrue(!info.isFresh(nowSec = 1_000 + 6 * 3600))
+    }
+
+    @Test
+    fun `music only hides known non music and keeps unclassified songs`() {
+        fun t(id: String, category: String?) = Track(id, id, "a", categoryId = category)
+        val all = listOf(t("music", "10"), t("vlog", "22"), t("unknown", null))
+        assertEquals(listOf("music", "unknown"), all.musicOnly().map { it.id })
+    }
+}
