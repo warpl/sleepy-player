@@ -3,13 +3,14 @@ package app.sleepyplayer.auth
 import android.content.Context
 import android.content.Intent
 import app.sleepyplayer.core.TokenProvider
+import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
-import com.google.android.gms.auth.api.identity.ClearTokenRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
 import com.google.android.gms.tasks.Tasks
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /** The sign-in screen has to be shown: the user has not granted access yet, or it was withdrawn. */
 class NeedsSignInException : Exception("Sign in with Google first.")
@@ -46,9 +47,8 @@ class GoogleAuth(private val context: Context) : TokenProvider {
     fun finishSignIn(result: AuthorizationResult): Boolean = remember(result.accessToken)
 
     fun signOut() {
-        cached?.first?.let { token ->
-            runCatching { client.clearToken(ClearTokenRequest.builder().setToken(token).build()) }
-        }
+        // Dropping the token talks to Google, which cannot happen on the screen's thread.
+        cached?.first?.let { token -> thread(name = "clear-token") { forget(token) } }
         cached = null
         prefs.edit().putBoolean(KEY_SIGNED_IN, false).apply()
     }
@@ -58,9 +58,7 @@ class GoogleAuth(private val context: Context) : TokenProvider {
         val now = System.currentTimeMillis()
         cached?.let { (token, until) ->
             if (!forceRefresh && until > now) return token
-            if (forceRefresh) runCatching {
-                Tasks.await(client.clearToken(ClearTokenRequest.builder().setToken(token).build()), 15, TimeUnit.SECONDS)
-            }
+            if (forceRefresh) forget(token)
         }
         val result = Tasks.await(client.authorize(request), 30, TimeUnit.SECONDS)
         val token = result.accessToken
@@ -70,6 +68,11 @@ class GoogleAuth(private val context: Context) : TokenProvider {
         }
         cached = token to (now + TOKEN_LIFETIME_MS)
         return token
+    }
+
+    /** Tells Play services this token is no good, so the next request gets a new one. Blocking. */
+    private fun forget(token: String) {
+        runCatching { GoogleAuthUtil.clearToken(context, token) }
     }
 
     private fun remember(token: String?): Boolean {
