@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.SleepyPlayer" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0E0E10</item>
+        <item name="android:statusBarColor">#0E0E10</item>
+        <item name="android:navigationBarColor">#131316</item>
+    </style>
+</resources>

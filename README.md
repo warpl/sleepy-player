@@ -66,6 +66,12 @@ The `.github/workflows/build.yml` workflow builds the macOS `.dmg`, a Windows `.
 binary on GitHub's own machines (Actions tab, or push a tag such as `v0.1.0` to attach them to a
 release).
 
+### Android and Android Auto
+
+`android/` holds a separate Android app (Kotlin, Jetpack Compose) with an **Android Auto** media entry for
+the car's screen. See `android/README.md` for how to build it, set up Google sign-in for it and try it
+in a car or the Desktop Head Unit.
+
 ### iOS
 
 There is no iPhone or iPad version. Apps on iOS cannot start other programs, and this app plays

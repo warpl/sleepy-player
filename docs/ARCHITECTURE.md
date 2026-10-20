@@ -206,6 +206,22 @@ Windows, Linux and macOS share all of the code; the differences are small and li
   `.app` (icon from `assets/icon.icns`, `Info.plist`) and a `.dmg`; `.github/workflows/build.yml` runs
   both on GitHub's runners.
 
+### Android and Android Auto
+
+`android/` is a separate Gradle project. It cannot share the Rust code (phones cannot start `yt-dlp` or
+`ffmpeg`), so its logic is a Kotlin port of the parts that matter, kept in `android/core` (plain JVM, tested
+anywhere): the YouTube Data API client, yt-dlp output parsing, the local SoundCloud likes, the like-time
+bookkeeping and the same "Liked songs" ordering rules as the desktop app. `android/app` adds Android:
+Google sign-in through Play services' `AuthorizationClient` (no secret or redirect: Google recognizes the app
+by package and signing key), yt-dlp through the youtubedl-android library, and the player.
+
+The player is a Media3 `MediaLibraryService`, so one component serves the phone's screens, the media
+notification, Bluetooth buttons and Android Auto. A queued song carries only its id in a `sleepy://` address;
+a `ResolvingDataSource` finds the audio when the player reaches it, downloading it with yt-dlp first, using the
+`TrackRegistry` to turn the id back into a source and page address. Android Auto browses the service's tree
+(Liked songs, Playlists, search) and sends only the id of the song picked, so `onSetMediaItems` queues the rest
+of the list it came from. The manifest's `automotive_app_desc` declaring `media` is what makes the app appear.
+
 ### Why there is no iOS version
 
 Three things stop a port: iOS does not let an app launch other programs, and playback and search here

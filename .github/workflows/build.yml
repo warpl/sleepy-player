@@ -1,5 +1,6 @@
 # Tests the app on Linux, macOS and Windows, and builds downloadable programs:
-# a macOS .dmg (Apple silicon and Intel), a Windows .exe and a Linux binary.
+# a macOS .dmg (Apple silicon and Intel), a Windows .exe, a Linux binary and an
+# Android .apk.
 # Run it by hand from the Actions tab, or push a tag like v0.1.0 to attach the
 # files to a GitHub release.
 name: Build
@@ -80,10 +81,31 @@ jobs:
           name: SleepyPlayer-Linux
           path: target/release/sleepy-player
 
+  android:
+    name: Android app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Test the shared logic
+        working-directory: android
+        run: ./gradlew :core:test
+      - name: Build the APK
+        working-directory: android
+        run: ./gradlew :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SleepyPlayer-Android
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
   release:
     name: Attach to the release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [macos, windows, linux]
+    needs: [macos, windows, linux, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -97,3 +119,4 @@ jobs:
             dist/SleepyPlayer-macOS/*.dmg
             dist/SleepyPlayer-Windows/sleepy-player.exe
             dist/SleepyPlayer-Linux/sleepy-player
+            dist/SleepyPlayer-Android/app-debug.apk
