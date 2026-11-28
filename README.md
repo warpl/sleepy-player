@@ -1,4 +1,4 @@
-# Sleepy Player
+# Sleepy Player 2
 
 A small, fast desktop YouTube music player written in Rust. The UI is
 [egui](https://github.com/emilk/egui) (eframe), playback is local via
